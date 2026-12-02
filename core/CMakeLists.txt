@@ -176,6 +176,13 @@ if (APPLE)
 		DESTINATION ${LIBRARY_OUTPUT_DIRECTORY_PATH}/lldb/lib
 		FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
 	)
+	if(NOT BN_INTERNAL_BUILD AND LLVM_VERSION_SUFFIX)
+		# LLDB's subprocesses need these even when the host already loaded them.
+		file(COPY
+			"${LLDB_PATH}/lib/libclang-cpp.dylib"
+			"${LLDB_PATH}/lib/libLLVM.dylib"
+			DESTINATION "${LIBRARY_OUTPUT_DIRECTORY_PATH}/lldb/lib")
+	endif()
 elseif (UNIX)
 	string(REGEX MATCH "^[0-9]+\.[0-9]+" LLVM_VERSION_MAJOR_MINOR ${BN_LLVM_VERSION})
 	if(NOT EXISTS ${LLDB_PATH}/lib/liblldb.so.${LLVM_VERSION_MAJOR_MINOR}${LLVM_VERSION_SUFFIX})
@@ -207,6 +214,13 @@ elseif (UNIX)
 			${LIBRARY_OUTPUT_DIRECTORY_PATH}/lldb/lib
 		FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
 	)
+	if(NOT BN_INTERNAL_BUILD AND LLVM_VERSION_SUFFIX)
+		# LLDB's helpers resolve their shared dependencies in ../lib.
+		file(COPY
+			"${LLDB_PATH}/lib/libclang-cpp.so.${LLVM_VERSION_MAJOR_MINOR}${LLVM_VERSION_SUFFIX}"
+			"${LLDB_PATH}/lib/libLLVM.so.${LLVM_VERSION_MAJOR_MINOR}${LLVM_VERSION_SUFFIX}"
+			DESTINATION "${LIBRARY_OUTPUT_DIRECTORY_PATH}/lldb/lib")
+	endif()
 else()
 	find_library(lib_lldb NAMES liblldb PATHS ${LLDB_PATH}/lib REQUIRED NO_DEFAULT_PATH)
 	target_link_libraries(debuggercore ${lib_lldb})
