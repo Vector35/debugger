@@ -369,6 +369,37 @@ class DebuggerAPI(unittest.TestCase):
         self.assertEqual(dbg.ip, entry)
         dbg.quit_and_wait()
 
+    def test_add_breakpoint_twice(self):
+        fpath = name_to_fpath('helloworld', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+
+        entry = dbg.data.entry_point
+        addr = entry + dbg.data.get_instruction_length(entry)
+        dbg.add_breakpoint(addr)
+        dbg.add_breakpoint(addr)
+        dbg.delete_breakpoint(addr)
+
+        self.assertEqual(sleep_and_go(dbg), DebugStopReason.ProcessExited)
+
+    def test_readd_disabled_breakpoint(self):
+        fpath = name_to_fpath('helloworld', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+
+        entry = dbg.data.entry_point
+        addr = entry + dbg.data.get_instruction_length(entry)
+        dbg.add_breakpoint(addr)
+        dbg.disable_breakpoint(addr)
+        dbg.add_breakpoint(addr)
+
+        self.assertTrue(all(bp.enabled for bp in dbg.breakpoints if bp.address == addr))
+        self.assertEqual(sleep_and_go(dbg), DebugStopReason.Breakpoint)
+        self.assertEqual(dbg.ip, addr)
+        dbg.quit_and_wait()
+
     def test_remove_breakpoint_after_exit(self):
         """Removing a logical breakpoint after DbgEng teardown must not call the backend."""
         if self.adapter_type != 'DBGENG':
