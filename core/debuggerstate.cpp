@@ -654,10 +654,15 @@ bool DebuggerBreakpoints::AddAbsolute(uint64_t remoteAddress)
 		result = true;
 	}
 
+	ModuleNameAndOffset info = m_state->GetModules()->AbsoluteAddressToRelative(remoteAddress);
 	if (!ContainsAbsolute(remoteAddress))
 	{
-		ModuleNameAndOffset info = m_state->GetModules()->AbsoluteAddressToRelative(remoteAddress);
 		m_breakpoints.push_back({info, true, ""});
+		SerializeMetadata();
+	}
+	else if (auto it = FindBreakpoint(info); it != m_breakpoints.end() && !it->enabled)
+	{
+		it->enabled = true;
 		SerializeMetadata();
 	}
 
@@ -676,6 +681,16 @@ bool DebuggerBreakpoints::AddOffset(const ModuleNameAndOffset& address)
 			m_state->GetAdapter()->AddBreakpoint(address);
 
 		return true;
+	}
+
+	auto it = FindBreakpoint(address);
+	if (!it->enabled)
+	{
+		it->enabled = true;
+		SerializeMetadata();
+
+		if (m_state->GetAdapter() && m_state->IsConnected())
+			m_state->GetAdapter()->AddBreakpoint(it->location);
 	}
 	return false;
 }
@@ -872,7 +887,7 @@ bool DebuggerBreakpoints::AddHardwareBreakpoint(uint64_t address, DebugBreakpoin
 	// 3. Merge AddBreakpoint and AddHardwareBreakpoint into single API with type parameter
 
 	if (ContainsHardwareBreakpoint(address, type, size))
-		return true;  // Already exists
+		return EnableHardwareBreakpoint(address, type, size);
 
 	// If adapter is connected, try to add there first - only add to internal storage if successful
 	if (m_state->GetAdapter() && m_state->IsConnected())
@@ -985,6 +1000,9 @@ bool DebuggerBreakpoints::EnableHardwareBreakpoint(uint64_t address, DebugBreakp
 
 			if (matches)
 			{
+				if (bp.enabled)
+					return true;
+
 				bp.enabled = true;
 				break;
 			}
@@ -1045,7 +1063,7 @@ bool DebuggerBreakpoints::DisableHardwareBreakpoint(uint64_t address, DebugBreak
 bool DebuggerBreakpoints::AddHardwareBreakpoint(const ModuleNameAndOffset& location, DebugBreakpointType type, size_t size)
 {
 	if (ContainsHardwareBreakpoint(location, type, size))
-		return true;  // Already exists
+		return EnableHardwareBreakpoint(location, type, size);
 
 	// If adapter is connected, try to add there first - only add to internal storage if successful
 	if (m_state->GetAdapter() && m_state->IsConnected())
@@ -1111,6 +1129,9 @@ bool DebuggerBreakpoints::EnableHardwareBreakpoint(const ModuleNameAndOffset& lo
 	});
 	if (iter != m_breakpoints.end())
 	{
+		if (iter->enabled)
+			return true;
+
 		iter->enabled = true;
 	}
 	SerializeMetadata();

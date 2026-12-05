@@ -979,6 +979,23 @@ DebugBreakpoint LldbAdapter::AddBreakpoint(const std::uintptr_t address, unsigne
 	}
 	
 	// Default software breakpoint
+	for (uint32_t i = m_target.GetNumBreakpoints(); i > 0; i--)
+	{
+		SBBreakpoint existing = m_target.GetBreakpointAtIndex(i - 1);
+		if (existing.IsHardware())
+			continue;
+
+		for (size_t j = 0; j < existing.GetNumLocations(); j++)
+		{
+			auto location = existing.GetLocationAtIndex((uint32_t)j);
+			if (address == location.GetAddress().GetLoadAddress(m_target))
+			{
+				m_target.BreakpointDelete(existing.GetID());
+				break;
+			}
+		}
+	}
+
 	SBBreakpoint bp = m_target.BreakpointCreateByAddress(address);
 	if (!bp.IsValid())
 		return DebugBreakpoint {};
@@ -1036,9 +1053,9 @@ bool LldbAdapter::RemoveBreakpoint(const DebugBreakpoint& breakpoint)
 	// Only the address is valid. We cannot use the .m_id info.
 	bool ok = false;
 	uint64_t address = breakpoint.m_address;
-	for (uint32_t i = 0; i < m_target.GetNumBreakpoints(); i++)
+	for (uint32_t i = m_target.GetNumBreakpoints(); i > 0; i--)
 	{
-		auto bp = m_target.GetBreakpointAtIndex(i);
+		auto bp = m_target.GetBreakpointAtIndex(i - 1);
 		for (size_t j = 0; j < bp.GetNumLocations(); j++)
 		{
 			auto location = bp.GetLocationAtIndex((uint32_t)j);

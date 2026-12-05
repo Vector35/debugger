@@ -1172,6 +1172,31 @@ DebugBreakpoint DbgEngEngine::AddBreakpoint(const std::uintptr_t address, unsign
 	if (val.size() != 1)
 		return {};
 
+	ULONG existingCount {};
+	if (this->m_debugControl->GetNumberBreakpoints(&existingCount) == S_OK)
+	{
+		for (ULONG i = 0; i < existingCount; i++)
+		{
+			IDebugBreakpoint2* existing {};
+			if (this->m_debugControl->GetBreakpointByIndex2(i, &existing) != S_OK)
+				continue;
+
+			ULONG64 existingAddress {};
+			ULONG existingType {}, existingProc {};
+			if (existing->GetOffset(&existingAddress) != S_OK || existing->GetType(&existingType, &existingProc) != S_OK)
+				continue;
+
+			if (existingAddress == address && existingType == DEBUG_BREAKPOINT_CODE)
+			{
+				ULONG existingId {};
+				if (existing->GetId(&existingId) != S_OK)
+					return {};
+				existing->AddFlags(DEBUG_BREAKPOINT_ENABLED);
+				return DebugBreakpoint(address, existingId, true, SoftwareBreakpoint);
+			}
+		}
+	}
+
 	if (const auto result =
 			this->m_debugControl->AddBreakpoint2(DEBUG_BREAKPOINT_CODE, DEBUG_ANY_ID, &debug_breakpoint);
 		result != S_OK)
@@ -1257,10 +1282,12 @@ bool DbgEngEngine::RemoveBreakpoint(const DebugBreakpoint& breakpoint)
 	if (m_debugControl->GetNumberBreakpoints(&numBreakpoints) != S_OK)
 		return false;
 
-	for (ULONG i = 0; i < numBreakpoints; i++)
+	// Iterate backwards so removing a breakpoint does not shift the indices still to be visited, and remove every
+	// matching breakpoint so none are leaked.
+	for (ULONG i = numBreakpoints; i > 0; i--)
 	{
 		IDebugBreakpoint2* bp {};
-		if (m_debugControl->GetBreakpointByIndex2(i, &bp) != S_OK)
+		if (m_debugControl->GetBreakpointByIndex2(i - 1, &bp) != S_OK)
 			continue;
 
 		ULONG64 address {};
@@ -1281,7 +1308,6 @@ bool DbgEngEngine::RemoveBreakpoint(const DebugBreakpoint& breakpoint)
 
 			m_debugControl->RemoveBreakpoint2(bp);
 			done = true;
-			break;
 		}
 	}
 	return done;
