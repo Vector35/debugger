@@ -1651,8 +1651,7 @@ bool DebuggerController::Restart()
 	// Interrupt any in-flight resume op so the queued Restart can actually run.
 	// Without this, if the target is running the worker is blocked in WaitForAdapterStop
 	// and Restart would sit in the queue indefinitely.
-	RequestInterrupt();
-	Submit([this] { RestartAndWaitOnWorker(); });
+	Submit(MakeInterruptingTask([this] { RestartAndWaitOnWorker(); }));
 	return true;
 }
 
@@ -1680,8 +1679,7 @@ DebugStopReason DebuggerController::RestartAndWait(std::chrono::milliseconds tim
 		return InternalError;
 	}
 
-	RequestInterrupt();
-	return SubmitAndWait([this] { return RestartAndWaitOnWorker(); }, timeout);
+	return SubmitAndWait(MakeInterruptingTask([this] { return RestartAndWaitOnWorker(); }), timeout);
 }
 
 
@@ -1732,8 +1730,7 @@ void DebuggerController::Detach()
 		return;
 
 	// Interrupt any in-flight resume op (see Restart for rationale).
-	RequestInterrupt();
-	Submit([this] { DetachAndWaitOnWorker(); });
+	Submit(MakeInterruptingTask([this] { DetachAndWaitOnWorker(); }));
 }
 
 
@@ -1761,8 +1758,7 @@ void DebuggerController::DetachAndWait(std::chrono::milliseconds timeout)
 		return;
 	}
 
-	RequestInterrupt();
-	SubmitAndWait([this] { DetachAndWaitOnWorker(); }, timeout);
+	SubmitAndWait(MakeInterruptingTask([this] { DetachAndWaitOnWorker(); }), timeout);
 }
 
 
@@ -1772,8 +1768,7 @@ void DebuggerController::Quit()
 		return;
 
 	// Interrupt any in-flight resume op (see Restart for rationale).
-	RequestInterrupt();
-	Submit([this] { QuitAndWaitOnWorker(); });
+	Submit(MakeInterruptingTask([this] { QuitAndWaitOnWorker(); }));
 }
 
 
@@ -1812,8 +1807,7 @@ void DebuggerController::QuitAndWait(std::chrono::milliseconds timeout)
 		return;
 	}
 
-	RequestInterrupt();
-	SubmitAndWait([this] { QuitAndWaitOnWorker(); }, timeout);
+	SubmitAndWait(MakeInterruptingTask([this] { QuitAndWaitOnWorker(); }), timeout);
 }
 
 
@@ -1822,12 +1816,7 @@ bool DebuggerController::Pause()
 	if (!m_state->IsConnected())
 		return false;
 
-	// Out-of-band: ask the interrupt thread to break the engine (returns immediately).
-	// The worker is presumed to be blocked inside ExecuteAdapterAndWait for whatever op
-	// is in flight (Go/Step/RunTo/etc.); when the engine receives the break it will
-	// report a stop, the worker's op will return, and its OnWorker wrapper will
-	// call NotifyStopped. We do not queue any work for the worker here.
-	RequestInterrupt();
+	Submit(MakeInterruptingTask([] {}));
 	return true;
 }
 
@@ -1849,19 +1838,16 @@ DebugStopReason DebuggerController::PauseAndWait(std::chrono::milliseconds timeo
 		return InternalError;
 	}
 
-	RequestInterrupt();
-
 	// Wait for the currently-running worker task (if any) to finish processing
 	// the break. Submitting a no-op gives us a future that resolves once the
 	// worker drains past whatever was in flight at the time of the break.
-	auto fut = Submit([] {});
+	auto fut = Submit(MakeInterruptingTask([] {}));
 	if (timeout == std::chrono::milliseconds::max())
 	{
 		fut.wait();
 	}
 	else if (fut.wait_for(timeout) != std::future_status::ready)
 	{
-		// BreakInto has already been signaled; there's nothing else to do.
 		return TimedOut;
 	}
 
@@ -2120,17 +2106,16 @@ void DebuggerController::ApplyOwnStateForEvent(const DebuggerEvent& event)
 	case LaunchEventType:
 	case ResumeEventType:
 	case StepIntoEventType:
+	case StepOverEventType:
+	case StepReturnEventType:
 	{
 		// Todo: this is just a temporary workaround. Otherwise, the connection status would not be set properly
 		m_state->SetConnectionStatus(DebugAdapterConnectedStatus);
 		m_state->SetExecutionStatus(DebugAdapterRunningStatus);
-		break;
-	}
-	case StepOverEventType:
-	{
-		// Add support for StepOverEventType with same logic as StepIntoEventType
-		m_state->SetConnectionStatus(DebugAdapterConnectedStatus);
-		m_state->SetExecutionStatus(DebugAdapterRunningStatus);
+		m_breakIssued = false;
+		// LaunchEventType is posted before this launch's adapter is created, so there is nothing to break yet
+		if (event.type != LaunchEventType && m_pendingStopRequests > 0)
+			RequestInterrupt();
 		break;
 	}
 	case TargetExitedEventType:
@@ -2469,12 +2454,9 @@ void DebuggerController::RequestInterrupt()
 	// thread and return immediately. The caller (Pause/Restart/Quit/Detach, possibly on
 	// the UI thread) never blocks on the adapter call. The in-flight worker op (blocked
 	// in WaitForAdapterStop) wakes up via the adapter-stop channel once the engine breaks;
-	// its OnWorker wrapper then calls NotifyStopped. We do not call NotifyStopped here and
-	// we do not queue any work for the worker.
+	// its OnWorker wrapper then calls NotifyStopped. We do not call NotifyStopped here.
 	//
-	// Multiple requests collapse to one flag: BreakInto is only meaningful per in-flight
-	// op, and the worker cannot advance to the next queued op until this break unsticks it,
-	// so a coalesced break can never land on a later operation's target.
+	// Multiple requests collapse to one flag, and a break is only sent while the target is running.
 	{
 		std::lock_guard<std::mutex> lock(m_interruptMutex);
 		m_interruptRequested = true;
@@ -2495,6 +2477,9 @@ void DebuggerController::InterruptThreadMain()
 			m_interruptRequested = false;
 		}
 
+		if (!m_state->IsRunning())
+			continue;
+
 		// Snapshot the adapter pointer once so the null check and the call see the same
 		// value. The pointed-to object outlives this thread: the adapter is destroyed in
 		// ~DebuggerState, which runs in ~DebuggerController only after this thread has been
@@ -2505,7 +2490,8 @@ void DebuggerController::InterruptThreadMain()
 		if (DebugAdapter* adapter = m_adapter)
 		{
 			std::lock_guard<std::recursive_mutex> adapterLock(m_state->AdapterAccessMutex());
-			adapter->BreakInto();
+			if (!m_breakIssued.exchange(true) && !adapter->BreakInto())
+				m_breakIssued = false;
 		}
 	}
 }
@@ -3381,6 +3367,16 @@ DebugStopReason DebuggerController::ExecuteAdapterAndWait(const DebugAdapterOper
 	// m_adapter->BreakInto() out-of-band; everything else funnels through here on the worker.
 	BN_RELEASE_ASSERT(t_controllerOnWorker == this);
 
+	const bool resumesTarget = (operation == DebugAdapterGo) || (operation == DebugAdapterGoReverse)
+		|| (operation == DebugAdapterStepInto) || (operation == DebugAdapterStepIntoReverse)
+		|| (operation == DebugAdapterStepOver) || (operation == DebugAdapterStepOverReverse)
+		|| (operation == DebugAdapterStepReturn) || (operation == DebugAdapterStepReturnReverse);
+	if (resumesTarget && m_pendingStopRequests > 0)
+	{
+		LogWarn("The target was not resumed: a pause, quit, detach or restart was requested before it started running");
+		return UserRequestedBreak;
+	}
+
 	// Claim the adapter-stop channel for the duration of this call. Any AdapterStoppedEvent
 	// posted by the adapter from now until we clear m_inAdapterWait is delivered to
 	// WaitForAdapterStop below, not treated as spontaneous. We hold this across the
@@ -3486,6 +3482,12 @@ DebugStopReason DebuggerController::ExecuteAdapterAndWait(const DebugAdapterOper
 				break;
 			if (reason == Breakpoint && ShouldSilentResumeAfterStop())
 			{
+				if (m_pendingStopRequests > 0)
+				{
+					reason = UserRequestedBreak;
+					break;
+				}
+
 				m_state->SetExecutionStatus(DebugAdapterRunningStatus);
 				bool resumed;
 				{

@@ -15,6 +15,7 @@ limitations under the License.
 */
 
 #pragma once
+#include <atomic>
 #include "binaryninjaapi.h"
 #include "base/assertions.h"
 #include "debuggerstate.h"
@@ -167,6 +168,20 @@ namespace BinaryNinjaDebugger {
 		// (if any) gets interrupted and the queued task can proceed.
 		void RequestInterrupt();
 
+		std::atomic<int> m_pendingStopRequests = 0;
+		std::atomic_bool m_breakIssued = false;
+
+		template<typename F>
+		auto MakeInterruptingTask(F f)
+		{
+			m_pendingStopRequests++;
+			RequestInterrupt();
+			return [this, f = std::move(f)]() mutable {
+				m_pendingStopRequests--;
+				return f();
+			};
+		}
+
 		bool m_inputFileLoaded = false;
 		bool m_initialBreakpointSeen = false;
 
@@ -253,10 +268,6 @@ namespace BinaryNinjaDebugger {
 		DebugStopReason RestartAndWaitOnWorker();
 		void DetachAndWaitOnWorker();
 		void QuitAndWaitOnWorker();
-		// Pause has no *OnWorker variant: it's out-of-band by design. See Pause() /
-		// PauseAndWait() -- they call RequestInterrupt (which hands the break to the
-		// interrupt thread) rather than queueing work, because the worker is blocked
-		// inside an in-flight resume op when Pause is needed.
 
 		// Whether we can start debugging, e.g., launch/attach/connec to a target
 		bool CanStartDebgging();
