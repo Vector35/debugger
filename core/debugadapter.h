@@ -125,6 +125,11 @@ namespace BinaryNinjaDebugger {
 
 		virtual bool RemoveBreakpoint(const ModuleNameAndOffset& address) { return false; }
 
+		// For adapters that can hold a breakpoint in a module that is not loaded yet. Used on an active target; if
+		// AddBreakpointByLocation returns false, the caller adds by address instead.
+		virtual bool AddBreakpointByLocation(const ModuleNameAndOffset& location) { return false; }
+		virtual bool RemoveBreakpointByLocation(const ModuleNameAndOffset& location) { return false; }
+
 		virtual bool EnableBreakpoint(const std::uintptr_t address) { return false; }
 
 		virtual bool EnableBreakpoint(const ModuleNameAndOffset& address) { return false; }

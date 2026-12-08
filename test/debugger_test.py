@@ -14,9 +14,9 @@ import unittest
 
 from binaryninja import load, Settings
 try:
-    from debugger import DebuggerController, DebugStopReason, DebugBreakpointType
+    from debugger import DebuggerController, DebugStopReason, DebugBreakpointType, ModuleNameAndOffset
 except:
-    from binaryninja.debugger import DebuggerController, DebugStopReason, DebugBreakpointType
+    from binaryninja.debugger import DebuggerController, DebugStopReason, DebugBreakpointType, ModuleNameAndOffset
 
 # 'helloworld' -> '{BN_SOURCE_ROOT}\public\debugger\test\binaries\Windows-x64\helloworld.exe' (windows)
 # 'helloworld' -> '{BN_SOURCE_ROOT}/public/debugger/test/binaries/Darwin/arm64/helloworld' (linux, macOS)
@@ -135,6 +135,62 @@ class DebuggerAPI(unittest.TestCase):
             # loader returns 0 only if the shared library was actually loaded and invoked.
             self.assertEqual(sleep_and_go(dbg), DebugStopReason.ProcessExited)
             self.assertEqual(dbg.exit_code, 0)
+        finally:
+            settings.set_bool('debugger.stopAtSystemEntryPoint', previous)
+            if dbg.connected:
+                dbg.quit_and_wait()
+
+    def load_shared_lib_with_breakpoint_location(self):
+        # Analyze the loader, and return a module+offset location inside the library it links against
+        if self.adapter_type != 'LLDB':
+            self.skipTest('Module+offset breakpoint behavior under test is specific to LLDB')
+        lib_path = name_to_fpath(shared_lib_filename(), self.arch)
+        exec_path = name_to_fpath('load_shared_lib', self.arch)
+        if not (os.path.exists(lib_path) and os.path.exists(exec_path)):
+            self.skipTest('shared library test binaries not built (configure with -DBUILD_DEBUGGER_TEST_BINARIES=ON)')
+        lib = load(lib_path)
+        function = next(f for f in lib.functions if f.name.lstrip('_') == 'shared_lib_add')
+        location = ModuleNameAndOffset(lib_path, function.start - lib.start)
+        lib.file.close()
+        return self.create_debugger(load(exec_path)), location
+
+    def assert_stopped_at(self, dbg, location):
+        base = next(m.address for m in dbg.modules
+                    if os.path.basename(m.name) == os.path.basename(location.module))
+        self.assertEqual(dbg.ip, base + location.offset)
+
+    def test_relative_breakpoint_in_shared_library(self):
+        # See https://github.com/Vector35/debugger/issues/952
+        dbg, location = self.load_shared_lib_with_breakpoint_location()
+        dbg.add_breakpoint(location)
+        self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+        try:
+            self.assertEqual(sleep_and_go(dbg), DebugStopReason.Breakpoint)
+            self.assert_stopped_at(dbg, location)
+        finally:
+            dbg.quit_and_wait()
+
+    def test_relative_breakpoint_changed_before_library_loads(self):
+        # At the system entry point the library is not loaded yet, so its breakpoints have no address
+        dbg, location = self.load_shared_lib_with_breakpoint_location()
+        settings = Settings()
+        previous = settings.get_bool('debugger.stopAtSystemEntryPoint')
+        settings.set_bool('debugger.stopAtSystemEntryPoint', True)
+        try:
+            self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+            dbg.add_breakpoint(location)
+            dbg.delete_breakpoint(location)
+            # The loader's own entry point breakpoint is hit first
+            self.assertEqual(sleep_and_go(dbg), DebugStopReason.Breakpoint)
+            self.assertEqual(sleep_and_go(dbg), DebugStopReason.ProcessExited)
+
+            self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+            dbg.add_breakpoint(location)
+            dbg.disable_breakpoint(location)
+            dbg.enable_breakpoint(location)
+            self.assertEqual(sleep_and_go(dbg), DebugStopReason.Breakpoint)
+            self.assertEqual(sleep_and_go(dbg), DebugStopReason.Breakpoint)
+            self.assert_stopped_at(dbg, location)
         finally:
             settings.set_bool('debugger.stopAtSystemEntryPoint', previous)
             if dbg.connected:

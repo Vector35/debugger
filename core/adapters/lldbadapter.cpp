@@ -336,6 +336,12 @@ void BinaryNinjaDebugger::InitLldbAdapterType()
 
 void LldbAdapter::ApplyBreakpoints()
 {
+	// IDs belong to the previous target
+	{
+		std::lock_guard<std::mutex> lock(m_locationBreakpointsMutex);
+		m_locationBreakpoints.clear();
+	}
+
 	// Apply pending software breakpoints immediately - these work fine before process starts
 	for (const auto& bp : m_pendingBreakpoints)
 	{
@@ -989,7 +995,7 @@ bool LldbAdapter::ResolveModuleAddress(const ModuleNameAndOffset& location, uint
 	auto modules = GetModuleList();
 	for (const auto& module : modules)
 	{
-		if (module.IsSameBaseModule(location.module))
+		if (module.IsSameBaseModule(location.module) && module.m_address != LLDB_INVALID_ADDRESS)
 		{
 			address = module.m_address + location.offset;
 			return true;
@@ -1001,22 +1007,56 @@ bool LldbAdapter::ResolveModuleAddress(const ModuleNameAndOffset& location, uint
 }
 
 
-DebugBreakpoint LldbAdapter::AddBreakpoint(const ModuleNameAndOffset& address, unsigned long breakpoint_type)
+uint64_t LldbAdapter::GetModuleFileBase(const std::string& moduleName)
+{
+	// The analyzed file: Binary Ninja already knows its base, even before LLDB has seen the module
+	auto data = GetData();
+	BNSettingsScope scope = SettingsResourceScope;
+	auto inputFile = GetAdapterSettings()->Get<std::string>("common.inputFile", data, &scope);
+	if (DebugModule::IsSameBaseModule(moduleName, inputFile)
+		|| DebugModule::IsSameBaseModule(moduleName, data->GetFile()->GetOriginalFilename()))
+		return m_originalImageBase;
+
+	// A module LLDB already has. Prefer an exact path match over a file name match.
+	SBModule match;
+	for (uint32_t i = 0; i < m_target.GetNumModules(); i++)
+	{
+		SBModule module = m_target.GetModuleAtIndex(i);
+		char path[1024];
+		size_t len = module.GetFileSpec().GetPath(path, sizeof(path));
+		std::string modulePath(path, len);
+		if (modulePath == moduleName)
+		{
+			match = module;
+			break;
+		}
+		if (!match.IsValid() && DebugModule::IsSameBaseModule(modulePath, moduleName))
+			match = module;
+	}
+
+	if (match.IsValid())
+	{
+		uint64_t base = match.GetObjectFileHeaderAddress().GetFileAddress();
+		if (base != LLDB_INVALID_ADDRESS)
+			return base;
+	}
+
+	// Not seen yet. ELF and Mach-O shared libraries are normally based at 0, PE DLLs are not.
+	LogWarn("Base of module \"%s\" is unknown, assuming 0. The breakpoint may not be hit.", moduleName.c_str());
+	return 0;
+}
+
+
+DebugBreakpoint LldbAdapter::AddBreakpoint(const ModuleNameAndOffset& location, unsigned long breakpoint_type)
 {
 	if (!m_targetActive)
 	{
-		if (std::find(m_pendingBreakpoints.begin(), m_pendingBreakpoints.end(), address) == m_pendingBreakpoints.end())
-			m_pendingBreakpoints.push_back(address);
+		if (std::find(m_pendingBreakpoints.begin(), m_pendingBreakpoints.end(), location) == m_pendingBreakpoints.end())
+			m_pendingBreakpoints.push_back(location);
 	}
 	else
 	{
-		uint64_t addr = address.offset + m_originalImageBase;
-		std::string entryBreakpointCommand = fmt::format("b -s \"{}\" -a 0x{:x}", address.module, addr);
-		auto ret = InvokeBackendCommand(entryBreakpointCommand);
-		DebuggerEvent evt;
-		evt.type = BackendMessageEventType;
-		evt.data.messageData.message = ret;
-		PostDebuggerEvent(evt);
+		CreateLocationBreakpoint(location, false);
 	}
 
 	return DebugBreakpoint {};
@@ -1059,6 +1099,82 @@ bool LldbAdapter::RemoveBreakpoint(const ModuleNameAndOffset& breakpoint)
 	if (it != m_pendingBreakpoints.end())
 		m_pendingBreakpoints.erase(it);
 	return true;
+}
+
+
+bool LldbAdapter::CreateLocationBreakpoint(const ModuleNameAndOffset& location, bool hardware)
+{
+	uint64_t address = location.offset + GetModuleFileBase(location.module);
+	std::string command = fmt::format(
+		"breakpoint set -s \"{}\" -a 0x{:x}{}", location.module, address, hardware ? " -H" : "");
+
+	std::string output;
+	bool created = false;
+	{
+		std::lock_guard<std::mutex> lock(m_locationBreakpointsMutex);
+		for (const auto& bp : m_locationBreakpoints)
+		{
+			if (bp.hardware == hardware && bp.location == location && m_target.FindBreakpointByID(bp.id).IsValid())
+				return true;
+		}
+
+		// Take the ID from this command's own output. Reading the newest breakpoint from the target instead could
+		// pick up one created concurrently by someone else.
+		output = InvokeBackendCommand(command);
+		unsigned int id = 0;
+		if (sscanf(output.c_str(), "Breakpoint %u:", &id) == 1)
+		{
+			m_locationBreakpoints.push_back({location, hardware, static_cast<break_id_t>(id)});
+			created = true;
+		}
+		else
+		{
+			LogWarn("Failed to set a breakpoint at %s+0x%" PRIx64 ": %s", location.module.c_str(), location.offset,
+				output.c_str());
+		}
+	}
+
+	DebuggerEvent evt;
+	evt.type = BackendMessageEventType;
+	evt.data.messageData.message = output;
+	PostDebuggerEvent(evt);
+	return created;
+}
+
+
+bool LldbAdapter::DeleteLocationBreakpoint(const ModuleNameAndOffset& location, bool hardware)
+{
+	std::lock_guard<std::mutex> lock(m_locationBreakpointsMutex);
+	bool ok = false;
+	for (auto it = m_locationBreakpoints.begin(); it != m_locationBreakpoints.end();)
+	{
+		if (it->hardware == hardware && it->location == location)
+		{
+			ok |= m_target.BreakpointDelete(it->id);
+			it = m_locationBreakpoints.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+	return ok;
+}
+
+
+bool LldbAdapter::AddBreakpointByLocation(const ModuleNameAndOffset& location)
+{
+	// A breakpoint outside any module can only be added by address
+	if (location.module.empty())
+		return false;
+
+	return m_targetActive && CreateLocationBreakpoint(location, false);
+}
+
+
+bool LldbAdapter::RemoveBreakpointByLocation(const ModuleNameAndOffset& location)
+{
+	return DeleteLocationBreakpoint(location, false);
 }
 
 
@@ -1239,21 +1355,7 @@ bool LldbAdapter::AddHardwareBreakpoint(const ModuleNameAndOffset& location, Deb
 					return false;
 				}
 
-				std::string command;
-				if (resolved)
-				{
-					// Module was resolved - use absolute address
-					command = fmt::format("breakpoint set --address 0x{:x} -H", addr);
-				}
-				else
-				{
-					// Module not resolved - use module+offset syntax
-					// Calculate address relative to original image base for LLDB
-					addr = location.offset + m_originalImageBase;
-					command = fmt::format("breakpoint set --shlib \"{}\" --address 0x{:x} -H", location.module, addr);
-				}
-				auto result = InvokeBackendCommand(command);
-				return result.find("Breakpoint") != std::string::npos;
+				return CreateLocationBreakpoint(location, true);
 			}
 			case HardwareReadBreakpoint:
 			case HardwareWriteBreakpoint:
@@ -1314,6 +1416,9 @@ bool LldbAdapter::RemoveHardwareBreakpoint(const ModuleNameAndOffset& location, 
 	else
 	{
 		// Target is active - try to resolve module+offset to absolute address and remove
+		if (type == HardwareExecuteBreakpoint && DeleteLocationBreakpoint(location, true))
+			return true;
+
 		uint64_t address;
 		if (ResolveModuleAddress(location, address))
 		{

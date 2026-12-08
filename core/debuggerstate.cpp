@@ -710,6 +710,7 @@ bool DebuggerBreakpoints::RemoveOffset(const ModuleNameAndOffset& address)
 
 	if (m_state->GetAdapter() && m_state->IsConnected())
 	{
+		m_state->GetAdapter()->RemoveBreakpointByLocation(actualAddr);
 		uint64_t remoteAddress = m_state->GetModules()->RelativeAddressToAbsolute(actualAddr);
 		m_state->GetAdapter()->RemoveBreakpoint(remoteAddress);
 	}
@@ -735,8 +736,11 @@ bool DebuggerBreakpoints::EnableOffset(const ModuleNameAndOffset& address)
 
 	if (m_state->GetAdapter() && m_state->IsConnected())
 	{
-		uint64_t remoteAddress = m_state->GetModules()->RelativeAddressToAbsolute(it->location);
-		m_state->GetAdapter()->AddBreakpoint(remoteAddress);
+		if (!m_state->GetAdapter()->AddBreakpointByLocation(it->location))
+		{
+			uint64_t remoteAddress = m_state->GetModules()->RelativeAddressToAbsolute(it->location);
+			m_state->GetAdapter()->AddBreakpoint(remoteAddress);
+		}
 	}
 	return true;
 }
@@ -760,6 +764,7 @@ bool DebuggerBreakpoints::DisableOffset(const ModuleNameAndOffset& address)
 
 	if (m_state->GetAdapter() && m_state->IsConnected())
 	{
+		m_state->GetAdapter()->RemoveBreakpointByLocation(it->location);
 		uint64_t remoteAddress = m_state->GetModules()->RelativeAddressToAbsolute(it->location);
 		m_state->GetAdapter()->RemoveBreakpoint(remoteAddress);
 	}
