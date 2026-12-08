@@ -1365,6 +1365,9 @@ bool LldbAdapter::AddHardwareBreakpoint(const ModuleNameAndOffset& location, Deb
 				// LLDB watchpoints don't have direct module+offset syntax
 				if (!resolved)
 				{
+					LogWarn("Module %s is not loaded, so the watchpoint at offset 0x%" PRIx64 " was not set",
+						location.module.c_str(), location.offset);
+
 					// If module not resolved, we can't set the watchpoint yet
 					// Add to pending list
 					PendingHardwareBreakpoint pending(location, type, size);
@@ -1424,7 +1427,14 @@ bool LldbAdapter::RemoveHardwareBreakpoint(const ModuleNameAndOffset& location, 
 		{
 			return RemoveHardwareBreakpoint(address, type, size);
 		}
-		// Module not resolved - cannot remove (it may be in pending list)
+		// Module not resolved - remove the queued entry so that it does not come back on the next launch
+		auto it = std::find(m_pendingHardwareBreakpoints.begin(), m_pendingHardwareBreakpoints.end(),
+			PendingHardwareBreakpoint(location, type, size));
+		if (it != m_pendingHardwareBreakpoints.end())
+		{
+			m_pendingHardwareBreakpoints.erase(it);
+			return true;
+		}
 		return false;
 	}
 }
