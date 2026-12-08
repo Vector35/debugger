@@ -155,6 +155,27 @@ keep them stable once they have been published.
 Only LLDB on macOS arm64 has been run. The `reverse` and `ttd` groups need a time-travel adapter and have not
 been run at all, and `--connect` and the GDB MI setup are untested.
 
+## Remote debugging tests
+
+`remote_debugging_test.py` starts a debug server on the loopback interface and debugs through it:
+`debugserver` or `lldb-server gdbserver` (connecting to a remote process) and `lldb-server platform`
+(launching and attaching through a debug server) on Linux and macOS, and `dbgsrv.exe` on Windows. No
+second host or manually started server is needed. The LLDB attach test is skipped on Linux when
+`kernel.yama.ptrace_scope` forbids attaching.
+
+On macOS, `scripts/run_local_tests.py` runs them with the rest of the tests against a local standalone
+build, using that build's plugin, debug servers and an isolated user directory:
+
+```sh
+uv run --locked python scripts/run_local_tests.py --build-dir build
+```
+
+When running `pytest` directly, set up `PYTHONPATH` and `BN_USER_DIRECTORY` as for the other tests, or an
+installed debugger may be tested instead of the one you built. The servers come from Binary Ninja's
+bundled plugin directory unless `LLDB_SERVER_DIR` names a build's `out/plugins/lldb/bin`, or
+`DBGSRV_PATH` its `out/plugins/dbgeng/amd64/dbgsrv.exe`. A missing server fails the test rather than
+skipping it. `scripts/build.py` runs these tests against the servers in its build output.
+
 ## Windows Remote integration tests
 
 On a Windows x64 host with a licensed Binary Ninja Python environment and the built

@@ -348,7 +348,11 @@ if os.path.exists(results):
 pytest_sources = [
     str(base_dir / "test" / "debugger_test.py"),
     str(base_dir / "test" / "attach_timeout_test.py"),
+    str(base_dir / "test" / "remote_debugging_test.py"),
 ]
+# Test against the debug servers in the build output
+env["LLDB_SERVER_DIR"] = str(build_output_path / "plugins" / "lldb" / "bin")
+env["DBGSRV_PATH"] = str(build_output_path / "plugins" / "dbgeng" / "amd64" / "dbgsrv.exe")
 if platform.system() == "Windows":
     # Exercise the just-built Windows Remote server locally on the Windows worker.
     # An explicit path prevents accidentally testing an installed/stale server.
