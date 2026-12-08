@@ -544,6 +544,29 @@ class DebuggerAPI(unittest.TestCase):
 
         dbg.quit_and_wait()
 
+    def test_hardware_breakpoint_saved_to_database(self):
+        """Breakpoint type and size must survive saving and reopening a database"""
+        fpath = name_to_fpath('helloworld', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        dbg.add_hardware_breakpoint(ModuleNameAndOffset(fpath, 0x10), DebugBreakpointType.BNHardwareExecuteBreakpoint)
+        dbg.add_hardware_breakpoint(ModuleNameAndOffset(fpath, 0x20), DebugBreakpointType.BNHardwareWriteBreakpoint, 4)
+        dbg.add_breakpoint(ModuleNameAndOffset(fpath, 0x30))
+        expected = [(bp.offset, bp.type, bp.size) for bp in dbg.breakpoints]
+        self.assertEqual(len(expected), 3)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = os.path.join(temp_dir, 'breakpoints.bndb')
+            self.assertTrue(bv.create_database(database))
+            dbg.destroy()
+            bv.file.close()
+
+            bv = load(database)
+            dbg = self.create_debugger(bv)
+            self.assertEqual([(bp.offset, bp.type, bp.size) for bp in dbg.breakpoints], expected)
+            dbg.destroy()
+            bv.file.close()
+
     def test_register_read_write(self):
         fpath = name_to_fpath('helloworld', self.arch)
         bv = load(fpath)
