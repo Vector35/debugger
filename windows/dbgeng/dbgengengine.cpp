@@ -307,6 +307,66 @@ bool DbgEngEngine::Start()
 			return false;
 		}
 	}
+	else if (m_serverClient)
+	{
+		// DbgEng only delivers events to the thread that created the client, so create one for this thread
+		PDEBUG_CLIENT client = nullptr;
+		HRESULT result = m_serverClient->CreateClient(&client);
+		if (result != S_OK)
+		{
+			LogWarn("Failed to create a debug client for the debug server session: 0x%08x", (uint32_t)result);
+			return false;
+		}
+
+		IDebugClient7* debugClient = nullptr;
+		IDebugControl7* control = nullptr;
+		IDebugDataSpaces* dataSpaces = nullptr;
+		IDebugDataSpaces2* dataSpaces2 = nullptr;
+		IDebugRegisters* registers = nullptr;
+		IDebugSymbols3* symbols = nullptr;
+		IDebugSystemObjects* systemObjects = nullptr;
+		auto query = [&](const IID& id, auto** out) {
+			if (result == S_OK)
+				result = client->QueryInterface(id, reinterpret_cast<void**>(out));
+		};
+		query(__uuidof(IDebugClient7), &debugClient);
+		query(__uuidof(IDebugControl7), &control);
+		query(__uuidof(IDebugDataSpaces), &dataSpaces);
+		query(__uuidof(IDebugDataSpaces2), &dataSpaces2);
+		query(__uuidof(IDebugRegisters), &registers);
+		query(__uuidof(IDebugSymbols3), &symbols);
+		query(__uuidof(IDebugSystemObjects), &systemObjects);
+		client->Release();
+
+		if (result != S_OK)
+		{
+			LogWarn("Failed to query the debug server session interfaces: 0x%08x", (uint32_t)result);
+			SAFE_RELEASE(control);
+			SAFE_RELEASE(dataSpaces);
+			SAFE_RELEASE(dataSpaces2);
+			SAFE_RELEASE(registers);
+			SAFE_RELEASE(symbols);
+			SAFE_RELEASE(systemObjects);
+			SAFE_RELEASE(debugClient);
+			return false;
+		}
+
+		SAFE_RELEASE(this->m_debugControl);
+		SAFE_RELEASE(this->m_debugDataSpaces);
+		SAFE_RELEASE(this->m_debugDataSpaces2);
+		SAFE_RELEASE(this->m_debugRegisters);
+		SAFE_RELEASE(this->m_debugSymbols);
+		SAFE_RELEASE(this->m_debugSystemObjects);
+		SAFE_RELEASE(this->m_debugClient);
+
+		m_debugClient = debugClient;
+		m_debugControl = control;
+		m_debugDataSpaces = dataSpaces;
+		m_debugDataSpaces2 = dataSpaces2;
+		m_debugRegisters = registers;
+		m_debugSymbols = symbols;
+		m_debugSystemObjects = systemObjects;
+	}
 
 	m_debugEventCallbacks.SetEngine(this);
 	if (const auto result = this->m_debugClient->SetEventCallbacks(&this->m_debugEventCallbacks); result != S_OK)
@@ -778,19 +838,30 @@ bool DbgEngEngine::Connect(const std::string& server, std::uint32_t port)
 bool DbgEngEngine::ConnectToDebugServer(const std::string& ipAddress, std::uint32_t port)
 {
 	std::string connectionString = "tcp:port=" + std::to_string(port) + ", Server=" + ipAddress;
-	return ConnectToDebugServerInternal(connectionString);
+	if (!ConnectToDebugServerInternal(connectionString))
+		return false;
+
+	m_serverClient = m_debugClient;
+	m_serverClient->AddRef();
+	return true;
 }
 
 bool DbgEngEngine::DisconnectDebugServer()
 {
-	if (!m_connectedToDebugServer)
+	if (!m_serverClient)
 		return true;
 
-	auto ret = m_debugClient->DisconnectProcessServer(m_server);
+	// Keep the connection on failure, so that disconnecting can be tried again
+	if (const auto result = m_serverClient->DisconnectProcessServer(m_server); result != S_OK)
+	{
+		LogWarn("Failed to disconnect from the debug server: 0x%08x", (uint32_t)result);
+		return false;
+	}
+
+	SAFE_RELEASE(m_serverClient);
 	m_connectedToDebugServer = false;
 	m_server = 0;
-
-	return ret == S_OK;
+	return true;
 }
 
 bool DbgEngEngine::Detach()

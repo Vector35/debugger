@@ -158,6 +158,9 @@ namespace BinaryNinjaDebugger {
 		bool m_needsHardwareBreakpointReapplication = false;
 
 		ULONG64 m_server {};
+		// The client that connected to a user's debug server. Sessions run on other threads, which need clients of
+		// their own, so this one is kept to create them and to disconnect.
+		IDebugClient7* m_serverClient {nullptr};
 		bool m_connectedToDebugServer = false;
 		bool m_dbgSrvLaunchedByAdapter = false;
 
