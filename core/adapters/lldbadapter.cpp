@@ -1983,12 +1983,20 @@ uint64_t LldbAdapter::ExitCode()
 
 bool LldbAdapter::BreakInto()
 {
-	if ((m_process.GetState() != lldb::eStateRunning) && (m_process.GetState() != lldb::eStateStepping))
+	const auto state = m_process.GetState();
+	if (state == lldb::eStateStopped)
+	{
+		LogDebug("LLDB: no need to pause, the process has already stopped");
+		return false;
+	}
+
+	if ((state != lldb::eStateRunning) && (state != lldb::eStateStepping))
 	{
 		DebuggerEvent event;
 		event.type = ErrorEventType;
 		event.data.errorData.shortError = "pause failed";
-		event.data.errorData.error = fmt::format("LLDB: pause failed, process state is not running");
+		event.data.errorData.error =
+			fmt::format("LLDB: pause failed, process state is not running ({})", SBDebugger::StateAsCString(state));
 		PostDebuggerEvent(event);
 		return false;
 	}

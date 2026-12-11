@@ -16,6 +16,7 @@ limitations under the License.
 
 #pragma once
 
+#include <atomic>
 #include <unordered_map>
 #include "binaryninjaapi.h"
 #include "ui/uitypes.h"
@@ -256,7 +257,7 @@ namespace BinaryNinjaDebugger {
 	private:
 		DebuggerController* m_controller;
 		DebugAdapterConnectionStatus m_connectionStatus;
-		DebugAdapterTargetStatus m_targetStatus;
+		std::atomic<DebugAdapterTargetStatus> m_targetStatus;
 
 		DebugAdapter* m_adapter;
 		DebuggerModules* m_modules;
