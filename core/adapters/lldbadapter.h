@@ -37,6 +37,17 @@ namespace BinaryNinjaDebugger {
 		std::vector<ModuleNameAndOffset> m_pendingBreakpoints {};
 		std::vector<PendingHardwareBreakpoint> m_pendingHardwareBreakpoints {};
 
+		// LLDB IDs of the module+offset breakpoints in the current target. A breakpoint in a module that is not
+		// loaded yet has no load address, so its ID is the only way to remove it.
+		struct LocationBreakpoint
+		{
+			ModuleNameAndOffset location;
+			bool hardware;
+			lldb::break_id_t id;
+		};
+		std::vector<LocationBreakpoint> m_locationBreakpoints {};
+		std::mutex m_locationBreakpointsMutex;
+
 		// LLDB BUG WORKAROUND: Hardware breakpoints set before process starts often fail to work
 		// We defer their application until the first stop event after launch/attach
 		std::vector<PendingHardwareBreakpoint> m_deferredHardwareBreakpoints {};
@@ -59,6 +70,13 @@ namespace BinaryNinjaDebugger {
 		// Returns true if the module was found in the loaded module list and address was resolved
 		// Returns false if the module was not found (caller should fall back to module+offset handling)
 		bool ResolveModuleAddress(const ModuleNameAndOffset& location, uint64_t& address);
+
+		// The base of a module in its own file, which is what LLDB expects in `breakpoint set -s <module> -a`
+		uint64_t GetModuleFileBase(const std::string& moduleName);
+
+		// The only two places that create and delete module+offset breakpoints
+		bool CreateLocationBreakpoint(const ModuleNameAndOffset& location, bool hardware);
+		bool DeleteLocationBreakpoint(const ModuleNameAndOffset& location, bool hardware);
 
 	public:
 		LldbAdapter(BinaryView* data);
@@ -99,11 +117,14 @@ namespace BinaryNinjaDebugger {
 		DebugBreakpoint AddBreakpoint(const std::uintptr_t address, unsigned long breakpoint_type) override;
 
 		virtual DebugBreakpoint AddBreakpoint(
-			const ModuleNameAndOffset& address, unsigned long breakpoint_type = 0) override;
+			const ModuleNameAndOffset& location, unsigned long breakpoint_type = 0) override;
 
 		bool RemoveBreakpoint(const DebugBreakpoint& breakpoint) override;
 
 		virtual bool RemoveBreakpoint(const ModuleNameAndOffset& address) override;
+
+		bool AddBreakpointByLocation(const ModuleNameAndOffset& location) override;
+		bool RemoveBreakpointByLocation(const ModuleNameAndOffset& location) override;
 
 		std::vector<DebugBreakpoint> GetBreakpointList() const override;
 
