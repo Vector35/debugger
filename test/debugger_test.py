@@ -39,6 +39,17 @@ def name_to_fpath(testbin, arch=None, os_str=None):
     return path
 
 
+def is_ptrace_restricted():
+    """Whether Linux forbids attaching, even to a process that allows it with PR_SET_PTRACER"""
+    path = '/proc/sys/kernel/yama/ptrace_scope'
+    if not os.path.exists(path):
+        return False
+    with open(path) as f:
+        scope = int(f.read())
+    # 1 is satisfied by PR_SET_PTRACER, 2 only lets root attach, 3 forbids attaching altogether
+    return scope == 3 or (scope == 2 and os.geteuid() != 0)
+
+
 def shared_lib_filename():
     os_str = platform.system()
     if os_str == 'Darwin':
@@ -628,7 +639,7 @@ class DebuggerAPI(unittest.TestCase):
             reason = sleep_and_go(dbg)
             self.assertEqual(reason, DebugStopReason.ProcessExited)
 
-    @unittest.skipIf(platform.system() == 'Linux', 'Cannot attach to pid unless running as root')
+    @unittest.skipIf(is_ptrace_restricted(), 'ptrace_scope does not allow attaching to a process')
     def test_attach(self):
         from attach_test_runner import run_attach_test
         fpath = name_to_fpath('helloworld_loop', self.arch)
@@ -659,6 +670,10 @@ class GdbMiLinuxTest(DebuggerAPI):
             self._entry_settings_configured = True
 
         return dbg
+
+    @unittest.skip('GDB MI cannot attach to a process')
+    def test_attach(self):
+        pass
 
     def test_restart_stress(self):
         fpath = name_to_fpath('helloworld_thread', self.arch)
