@@ -17,7 +17,7 @@ limitations under the License.
 #include "ui.h"
 #include "binaryninjaapi.h"
 #include "breakpointswidget.h"
-#include "hardwarebreakpointdialog.h"
+#include "breakpointdialog.h"
 #include "moduleswidget.h"
 #include "memorymapwidget.h"
 #include "renderlayer.h"
@@ -37,7 +37,6 @@ limitations under the License.
 #include "codedatarenderer.h"
 #include "adaptersettings.h"
 #include <thread>
-#include <QInputDialog>
 #include <filesystem>
 #include <QMessageBox>
 #include "debugadapterscriptingprovider.h"
@@ -124,33 +123,20 @@ static void BreakpointToggleCallback(BinaryView* view, uint64_t addr)
 	}
 }
 
-static void BreakpointEditConditionCallback(BinaryView* view, uint64_t addr, UIContext* context)
+static void BreakpointEditCallback(BinaryView* view, uint64_t addr, UIContext* context)
 {
 	auto controller = DebuggerController::GetController(view);
 	if (!controller)
 		return;
 
-	const bool isAbsoluteAddress = controller->IsConnected();
-	const ModuleNameAndOffset relativeAddr = {
-		controller->GetInputFile(),
-		addr - controller->GetViewFileSegmentsStart()
-	};
-
-	const std::string currentCondition = isAbsoluteAddress
-		? controller->GetBreakpointCondition(addr)
-		: controller->GetBreakpointCondition(relativeAddr);
-
-	bool ok;
-	QString newCondition = QInputDialog::getText(
-		context->mainWindow(), "Edit Condition", "Condition (e.g., rax == 0x1234):",
-		QLineEdit::Normal, QString::fromStdString(currentCondition), &ok);
-
-	if (ok)
+	for (const DebugBreakpoint& bp : controller->GetBreakpoints())
 	{
-		if (isAbsoluteAddress)
-			controller->SetBreakpointCondition(addr, newCondition.trimmed().toStdString());
-		else
-			controller->SetBreakpointCondition(relativeAddr, newCondition.trimmed().toStdString());
+		if (bp.address == addr && (bp.type == SoftwareBreakpoint || bp.type == HardwareExecuteBreakpoint))
+		{
+			BreakpointDialog dialog(context->mainWindow(), controller, bp);
+			dialog.exec();
+			return;
+		}
 	}
 }
 
@@ -604,6 +590,8 @@ void GlobalDebuggerUI::SetupMenu(UIContext* context)
 				if (!ensureBinaryViewHasPlatform(controller->GetData(), context->mainWindow()))
 					return;
 
+				BreakpointDialog::confirmScripts(context->mainWindow(), controller);
+
 				QString text = QString(
 					"The debugger is launching the target and preparing the debugger binary view. \n"
 					"This might take a while.");
@@ -879,6 +867,8 @@ void GlobalDebuggerUI::SetupMenu(UIContext* context)
 				if (!ensureBinaryViewHasPlatform(controller->GetData(), context->mainWindow()))
 					return;
 
+				BreakpointDialog::confirmScripts(context->mainWindow(), controller);
+
 				QString text = QString(
 					"The debugger is attaching to the target and preparing the debugger binary view. \n"
 					"This might take a while.");
@@ -923,7 +913,7 @@ void GlobalDebuggerUI::SetupMenu(UIContext* context)
 		std::vector<DebugBreakpoint> breakpoints = controller->GetBreakpoints();
 		for (const auto& bp : breakpoints)
 		{
-			if (bp.address == addr)
+			if (bp.address == addr && (bp.type == SoftwareBreakpoint || bp.type == HardwareExecuteBreakpoint))
 				return {true, bp.enabled};
 		}
 		return {false, false};
@@ -1028,41 +1018,55 @@ void GlobalDebuggerUI::SetupMenu(UIContext* context)
 			}));
 	debuggerMenu->addAction("Solo Breakpoint", "Breakpoint");
 
+	UIAction editBreakpointAction(
+		[=](const UIActionContext& ctxt) {
+			if (!ctxt.binaryView || !ctxt.context)
+				return;
+			auto controller = DebuggerController::GetController(ctxt.binaryView);
+			if (!controller)
+				return;
+
+			BreakpointEditCallback(ctxt.binaryView, ctxt.address, ctxt.context);
+		},
+		[=](const UIActionContext& ctxt) {
+			auto [hasBreakpoint, isEnabled] = getBreakpointEnabledState(ctxt.binaryView, ctxt.address);
+			return ctxt.binaryView && hasBreakpoint;
+			});
+	UIAction::registerAction("Edit Breakpoint...");
+	context->globalActions()->bindAction("Edit Breakpoint...", editBreakpointAction);
+	debuggerMenu->addAction("Edit Breakpoint...", "Breakpoint");
+	// The name before the dialog was shared, kept so that a key binding set to it still works. It is not in a menu.
 	UIAction::registerAction("Edit Condition...");
-	context->globalActions()->bindAction("Edit Condition...",
-		UIAction(
-			[=](const UIActionContext& ctxt) {
-				if (!ctxt.binaryView || !ctxt.context)
-					return;
-				auto controller = DebuggerController::GetController(ctxt.binaryView);
-				if (!controller)
-					return;
+	context->globalActions()->bindAction("Edit Condition...", editBreakpointAction);
 
-				BreakpointEditConditionCallback(ctxt.binaryView, ctxt.address, ctxt.context);
-			},
-			[=](const UIActionContext& ctxt) {
-				auto [hasBreakpoint, isEnabled] = getBreakpointEnabledState(ctxt.binaryView, ctxt.address);
-				return ctxt.binaryView && hasBreakpoint;
-			}));
-	debuggerMenu->addAction("Edit Condition...", "Breakpoint");
+	UIAction addBreakpointWithOptionsAction(
+		[=](const UIActionContext& ctxt) {
+			if (!ctxt.binaryView || !ctxt.context)
+				return;
+			auto controller = DebuggerController::GetController(ctxt.binaryView);
+			if (!controller)
+				return;
 
-	// Register "Add Hardware Breakpoint" action
-	UIAction::registerAction("Add Hardware Breakpoint...", QKeySequence(Qt::Key_F3));
-	context->globalActions()->bindAction("Add Hardware Breakpoint...",
-		UIAction(
-			[=](const UIActionContext& ctxt) {
-				if (!ctxt.binaryView)
-					return;
-				auto controller = DebuggerController::GetController(ctxt.binaryView);
-				if (!controller)
-					return;
+			// Edit the breakpoint if there already is one here
+			if (getBreakpointEnabledState(ctxt.binaryView, ctxt.address).first)
+			{
+				BreakpointEditCallback(ctxt.binaryView, ctxt.address, ctxt.context);
+				return;
+			}
 
-				// Show the hardware breakpoint dialog with the current address as suggestion
-				HardwareBreakpointDialog dialog(context->mainWindow(), controller, ctxt.address);
-				dialog.exec();
-			},
-			requireBinaryView));
-	debuggerMenu->addAction("Add Hardware Breakpoint...", "Breakpoint");
+			BreakpointDialog dialog(context->mainWindow(), controller, ctxt.address,
+				BreakpointDialog::defaultType(controller, ctxt.address));
+			dialog.exec();
+		},
+			requireBinaryView);
+	UIAction::registerAction("Add Breakpoint with Options...", QKeySequence(Qt::Key_F3));
+	context->globalActions()->bindAction("Add Breakpoint with Options...", addBreakpointWithOptionsAction);
+	debuggerMenu->addAction("Add Breakpoint with Options...", "Breakpoint");
+	// The names before the dialog was shared, kept so that a key binding set to them still works. They are not in a
+	// menu.
+	UIAction::registerAction("Add Hardware Breakpoint...");
+	context->globalActions()->bindAction("Add Hardware Breakpoint...", addBreakpointWithOptionsAction);
+	UIAction::registerAction("Add Breakpoint...");
 
 	UIAction::registerAction("Connect to Debug Server");
 	context->globalActions()->bindAction("Connect to Debug Server",
@@ -1138,6 +1142,8 @@ void GlobalDebuggerUI::SetupMenu(UIContext* context)
 
 				if (!ensureBinaryViewHasPlatform(controller->GetData(), context->mainWindow()))
 					return;
+
+				BreakpointDialog::confirmScripts(context->mainWindow(), controller);
 
 				QString text = QString(
 					"The debugger is connecting to the target and preparing the debugger binary view. \n"

@@ -1036,6 +1036,9 @@ BNDebugBreakpoint* BNDebuggerGetBreakpoints(BNDebuggerController* controller, si
 		result[i].condition = BNDebuggerAllocString(bp.condition.c_str());
 		result[i].type = (BNDebugBreakpointType)breakpoints[i].type;
 		result[i].size = breakpoints[i].size;
+		result[i].scriptPath = BNDebuggerAllocString(bp.scriptPath.c_str());
+		result[i].scriptInBackground = bp.scriptInBackground;
+		result[i].skipCount = bp.skipCount;
 	}
 	return result;
 }
@@ -1048,6 +1051,8 @@ void BNDebuggerFreeBreakpoints(BNDebugBreakpoint* breakpoints, size_t count)
 		BNDebuggerFreeString(breakpoints[i].module);
 		if (breakpoints[i].condition)
 			BNDebuggerFreeString(breakpoints[i].condition);
+		if (breakpoints[i].scriptPath)
+			BNDebuggerFreeString(breakpoints[i].scriptPath);
 	}
 	delete[] breakpoints;
 }
@@ -1210,6 +1215,112 @@ char* BNDebuggerGetBreakpointConditionAbsolute(BNDebuggerController* controller,
 char* BNDebuggerGetBreakpointConditionRelative(BNDebuggerController* controller, const char* module, uint64_t offset)
 {
 	return BNDebuggerAllocString(controller->object->GetBreakpointCondition(ModuleNameAndOffset(module, offset)).c_str());
+}
+
+
+bool BNDebuggerSetBreakpointScriptPathAbsolute(BNDebuggerController* controller, uint64_t address, const char* scriptPath)
+{
+	return controller->object->SetBreakpointScriptPath(address, scriptPath ? scriptPath : "");
+}
+
+
+bool BNDebuggerSetBreakpointScriptPathRelative(BNDebuggerController* controller, const char* module, uint64_t offset, const char* scriptPath)
+{
+	return controller->object->SetBreakpointScriptPath(ModuleNameAndOffset(module, offset), scriptPath ? scriptPath : "");
+}
+
+
+char* BNDebuggerGetBreakpointScriptPathAbsolute(BNDebuggerController* controller, uint64_t address)
+{
+	return BNDebuggerAllocString(controller->object->GetBreakpointScriptPath(address).c_str());
+}
+
+
+char* BNDebuggerGetBreakpointScriptPathRelative(BNDebuggerController* controller, const char* module, uint64_t offset)
+{
+	return BNDebuggerAllocString(controller->object->GetBreakpointScriptPath(ModuleNameAndOffset(module, offset)).c_str());
+}
+
+
+bool BNDebuggerSetBreakpointScriptInBackgroundAbsolute(BNDebuggerController* controller, uint64_t address, bool background)
+{
+	return controller->object->SetBreakpointScriptInBackground(address, background);
+}
+
+
+bool BNDebuggerSetBreakpointScriptInBackgroundRelative(BNDebuggerController* controller, const char* module, uint64_t offset, bool background)
+{
+	return controller->object->SetBreakpointScriptInBackground(ModuleNameAndOffset(module, offset), background);
+}
+
+
+bool BNDebuggerGetBreakpointScriptInBackgroundAbsolute(BNDebuggerController* controller, uint64_t address)
+{
+	return controller->object->GetBreakpointScriptInBackground(address);
+}
+
+
+bool BNDebuggerGetBreakpointScriptInBackgroundRelative(BNDebuggerController* controller, const char* module, uint64_t offset)
+{
+	return controller->object->GetBreakpointScriptInBackground(ModuleNameAndOffset(module, offset));
+}
+
+
+bool BNDebuggerSetBreakpointSkipCountAbsolute(BNDebuggerController* controller, uint64_t address, uint64_t skipCount)
+{
+	return controller->object->SetBreakpointSkipCount(address, skipCount);
+}
+
+
+bool BNDebuggerSetBreakpointSkipCountRelative(BNDebuggerController* controller, const char* module, uint64_t offset, uint64_t skipCount)
+{
+	return controller->object->SetBreakpointSkipCount(ModuleNameAndOffset(module, offset), skipCount);
+}
+
+
+uint64_t BNDebuggerGetBreakpointSkipCountAbsolute(BNDebuggerController* controller, uint64_t address)
+{
+	return controller->object->GetBreakpointSkipCount(address);
+}
+
+
+uint64_t BNDebuggerGetBreakpointSkipCountRelative(BNDebuggerController* controller, const char* module, uint64_t offset)
+{
+	return controller->object->GetBreakpointSkipCount(ModuleNameAndOffset(module, offset));
+}
+
+
+bool BNDebuggerAreBreakpointScriptsApproved(BNDebuggerController* controller)
+{
+	return controller->object->AreBreakpointScriptsApproved();
+}
+
+
+void BNDebuggerSetBreakpointScriptsApproved(BNDebuggerController* controller, bool approved)
+{
+	controller->object->SetBreakpointScriptsApproved(approved);
+}
+
+
+// Used by the Python bindings to run breakpoint scripts, so it is exported here but not declared in ffi.h. The runner
+// is called when a breakpoint with a script is hit, and returns whether the target should stay stopped. With background
+// set, it only starts the script, and the return value is ignored. It receives a new reference to the controller, which
+// it must free. A null runner removes it.
+extern "C" DEBUGGER_FFI_API void BNDebuggerSetBreakpointScriptRunner(
+	bool (*runner)(void* ctxt, BNDebuggerController* controller, uint64_t address, const char* scriptPath,
+		bool background),
+	void* ctxt)
+{
+	if (!runner)
+	{
+		DebuggerController::SetBreakpointScriptRunner(nullptr);
+		return;
+	}
+
+	DebuggerController::SetBreakpointScriptRunner(
+		[=](DebuggerController* controller, uint64_t address, const std::string& scriptPath, bool background) {
+			return runner(ctxt, DBG_API_OBJECT_REF(controller), address, scriptPath.c_str(), background);
+		});
 }
 
 

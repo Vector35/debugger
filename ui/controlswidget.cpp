@@ -23,6 +23,7 @@ limitations under the License.
 #include "disassemblyview.h"
 #include "theme.h"
 #include "platformdialog.h"
+#include "breakpointdialog.h"
 #include "ui.h"
 #include <thread>
 #include "progresstask.h"
@@ -325,6 +326,7 @@ void DebugControlsWidget::performLaunch()
 		data->SetDefaultPlatform(platform);
 	}
 
+	BreakpointDialog::confirmScripts(this, m_controller);
 	QString text = QString(
 		"The debugger is %1 the target and preparing the debugger binary view. \n"
 		"This might take a while.").arg("launching");
@@ -383,6 +385,7 @@ void DebugControlsWidget::performAttachPID()
 		data->SetDefaultPlatform(platform);
 	}
 
+	BreakpointDialog::confirmScripts(this, m_controller);
 	m_controller->SetPIDAttach(pid);
 	QString text = QString(
 		"The debugger is %1 the target and preparing the debugger binary view. \n"
