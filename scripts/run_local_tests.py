@@ -62,10 +62,12 @@ def main():
         "BN_STANDALONE_DEBUGGER": "true",
         "BN_DISABLE_CORE_DEBUGGER": "true",
         "BN_LICENSE": license_file.read_text(),
+        "LLDB_SERVER_DIR": str(plugins / "lldb" / "bin"),
         "PYTHONPATH": os.pathsep.join((str(bn_python), str(plugins))),
         "PYTHONUNBUFFERED": "1",
     })
-    sources = [str(root / "test" / "debugger_test.py"), str(root / "test" / "attach_timeout_test.py")]
+    sources = [str(root / "test" / name)
+               for name in ("debugger_test.py", "attach_timeout_test.py", "remote_debugging_test.py")]
     extra = args.pytest_args
     if extra and extra[0] == "--":
         extra = extra[1:]

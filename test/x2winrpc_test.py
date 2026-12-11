@@ -2,11 +2,9 @@
 #
 # Windows Remote integration tests (X2WinRpcAdapter <-> x2winstub).
 #
-# Modeled on the "connect to a real, locally-spawned debug server over loopback" pattern used for
-# remote debugging elsewhere in this test suite (debugger_test.py's DebuggerAPI.test_remote_debugging,
-# specifically _remote_debugging_dbgeng() / _remote_debugging_lldb() -- see upstream PR #1168 / issue
-# #805): spawn the real server binary as a local subprocess listening on 127.0.0.1, connect the real
-# adapter to it, and drive the session through the same DebuggerController API any local test uses.
+# Follows the same pattern as remote_debugging_test.py: spawn the real server binary as a local
+# subprocess listening on 127.0.0.1, connect the real adapter to it, and drive the session through the
+# same DebuggerController API any local test uses.
 # No mocking of the adapter or the wire protocol -- this is an integration test.
 #
 # Run on Windows only. scripts/build.py includes this suite on Windows CI workers,
@@ -42,8 +40,7 @@ def find_local_x2winstub():
     """Locate the windows-debug-server.exe built alongside this debugger build. $WINDOWS_REMOTE_SERVER_PATH overrides
     (useful when it landed in a standalone build's out/plugins instead of BN's own plugin dir --
     see x2winstub/CMakeLists.txt's BN_INTERNAL_BUILD split); otherwise look next to the other
-    bundled debug-server tools (BN_CORE_PLUGIN_DIR in an internal build), the same place
-    debugger_test.py's find_local_dbgsrv()/find_local_lldb_debug_server() (PR #1168) look for theirs."""
+    bundled debug-server tools (BN_CORE_PLUGIN_DIR in an internal build)."""
     override = os.environ.get('WINDOWS_REMOTE_SERVER_PATH') or os.environ.get('X2WINSTUB_PATH')
     if override:
         return override if os.path.isfile(override) else None
@@ -60,11 +57,10 @@ def free_loopback_port():
 
 
 def wait_for_port_ready(host, port, deadline_seconds=10):
-    """Poll until something is listening on host:port. Unlike debugserver/lldb-server (single
-    accept slot -- see debugger_test.py's _remote_debugging_lldb comment), x2winstub's server mode
-    loops accept()ing new connections forever (main.cpp's `for(;;)`), so a throwaway probe
-    connection here doesn't consume the real connection's slot -- it just shows up in the stub's
-    log as a client that immediately disconnected."""
+    """Poll until something is listening on host:port. Unlike a debugserver/lldb-server stub (single
+    accept slot), x2winstub's server mode loops accept()ing new connections forever (main.cpp's
+    `for(;;)`), so a throwaway probe connection here doesn't consume the real connection's slot --
+    it just shows up in the stub's log as a client that immediately disconnected."""
     deadline = time.time() + deadline_seconds
     while time.time() < deadline:
         try:
@@ -157,9 +153,7 @@ class X2WinRpcTest(unittest.TestCase):
         logic it was ported from (core/adapters/windowsnativeadapter.cpp) -- the half that plants a
         breakpoint at BN's *analyzed* entry function needs BinaryView analysis data this standalone
         engine doesn't have (see the file header comment in windows_debug_engine.cpp), so it was
-        dropped. Set our own breakpoint at BN's entry point explicitly instead -- the same
-        workaround debugger_test.py's _remote_debugging_lldb uses for the analogous gap over a real
-        gdbserver."""
+        dropped. Set our own breakpoint at BN's entry point explicitly instead."""
         dbg.executable_path = fpath
         dbg.cmd_line = cmd_line
         reason = dbg.launch_and_wait(10000)

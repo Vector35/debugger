@@ -1786,7 +1786,9 @@ class DebuggerController:
         """
         Connect to a debug server.
 
-        The host and port of the debug server must first be specified by setting `remote_host` and `remote_port`
+        The host and port of the debug server must first be specified. Most adapters, including LLDB and DbgEng, read them
+        from the ``debugServer`` group of :py:attr:`adapter_settings`. The Windows Remote adapter uses `remote_host` and
+        `remote_port`.
         """
         return dbgcore.BNDebuggerConnectToDebugServer(self.handle)
 
@@ -2306,6 +2308,19 @@ class DebuggerController:
     @adapter_type.setter
     def adapter_type(self, adapter: Union[str, bytes]) -> None:
         dbgcore.BNDebuggerSetAdapterType(self.handle, adapter)
+
+    @property
+    def adapter_settings(self) -> Optional[binaryninja.Settings]:
+        """
+        Get the settings of the current debug adapter, e.g., the ``debugServer`` group used by
+        :py:meth:`connect_to_debug_server`
+
+        Read and write them with ``data`` as the resource and ``SettingsResourceScope`` as the scope.
+        """
+        settings = dbgcore.BNDebuggerGetAdapterSettings(self.handle)
+        if settings is None:
+            return None
+        return binaryninja.Settings(handle=ctypes.cast(settings, ctypes.POINTER(binaryninja.core.BNSettings)))
 
     @property
     def connection_status(self) -> DebugAdapterConnectionStatus:
