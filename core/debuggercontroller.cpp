@@ -26,8 +26,15 @@ limitations under the License.
 
 using namespace BinaryNinjaDebugger;
 
+namespace
+{
+	std::mutex s_scriptRunnerMutex;
+	DebuggerController::BreakpointScriptRunner s_scriptRunner;
+}
+
 namespace BinaryNinjaDebugger {
 	thread_local DebuggerController* t_controllerOnWorker = nullptr;
+	thread_local bool t_runningBreakpointScript = false;
 }
 
 DebuggerController::DebuggerController(BinaryViewRef data): BinaryDataNotification(Rebased)
@@ -316,6 +323,186 @@ std::string DebuggerController::GetBreakpointCondition(uint64_t address)
 std::string DebuggerController::GetBreakpointCondition(const ModuleNameAndOffset& address)
 {
 	return m_state->GetBreakpoints()->GetConditionOffset(address);
+}
+
+
+bool DebuggerController::SetBreakpointScriptPath(uint64_t address, const std::string& scriptPath)
+{
+	bool result = m_state->GetBreakpoints()->SetScriptPathAbsolute(address, scriptPath);
+	if (result)
+	{
+		DebuggerEvent event;
+		event.type = BreakpointChangedEvent;
+		event.data.absoluteAddress = address;
+		PostDebuggerEvent(event);
+	}
+	return result;
+}
+
+
+bool DebuggerController::SetBreakpointScriptPath(const ModuleNameAndOffset& address, const std::string& scriptPath)
+{
+	bool result = m_state->GetBreakpoints()->SetScriptPathOffset(address, scriptPath);
+	if (result)
+	{
+		DebuggerEvent event;
+		event.type = BreakpointChangedEvent;
+		event.data.relativeAddress = address;
+		PostDebuggerEvent(event);
+	}
+	return result;
+}
+
+
+std::string DebuggerController::GetBreakpointScriptPath(uint64_t address)
+{
+	return m_state->GetBreakpoints()->GetScriptPathAbsolute(address);
+}
+
+
+std::string DebuggerController::GetBreakpointScriptPath(const ModuleNameAndOffset& address)
+{
+	return m_state->GetBreakpoints()->GetScriptPathOffset(address);
+}
+
+
+bool DebuggerController::SetBreakpointScriptInBackground(uint64_t address, bool background)
+{
+	bool result = m_state->GetBreakpoints()->SetScriptInBackgroundAbsolute(address, background);
+	if (result)
+	{
+		DebuggerEvent event;
+		event.type = BreakpointChangedEvent;
+		event.data.absoluteAddress = address;
+		PostDebuggerEvent(event);
+	}
+	return result;
+}
+
+
+bool DebuggerController::SetBreakpointScriptInBackground(const ModuleNameAndOffset& address, bool background)
+{
+	bool result = m_state->GetBreakpoints()->SetScriptInBackgroundOffset(address, background);
+	if (result)
+	{
+		DebuggerEvent event;
+		event.type = BreakpointChangedEvent;
+		event.data.relativeAddress = address;
+		PostDebuggerEvent(event);
+	}
+	return result;
+}
+
+
+bool DebuggerController::GetBreakpointScriptInBackground(uint64_t address)
+{
+	return m_state->GetBreakpoints()->GetScriptInBackgroundAbsolute(address);
+}
+
+
+bool DebuggerController::GetBreakpointScriptInBackground(const ModuleNameAndOffset& address)
+{
+	return m_state->GetBreakpoints()->GetScriptInBackgroundOffset(address);
+}
+
+
+bool DebuggerController::SetBreakpointSkipCount(uint64_t address, uint64_t skipCount)
+{
+	bool result = m_state->GetBreakpoints()->SetSkipCountAbsolute(address, skipCount);
+	if (result)
+	{
+		DebuggerEvent event;
+		event.type = BreakpointChangedEvent;
+		event.data.absoluteAddress = address;
+		PostDebuggerEvent(event);
+	}
+	return result;
+}
+
+
+bool DebuggerController::SetBreakpointSkipCount(const ModuleNameAndOffset& address, uint64_t skipCount)
+{
+	bool result = m_state->GetBreakpoints()->SetSkipCountOffset(address, skipCount);
+	if (result)
+	{
+		DebuggerEvent event;
+		event.type = BreakpointChangedEvent;
+		event.data.relativeAddress = address;
+		PostDebuggerEvent(event);
+	}
+	return result;
+}
+
+
+uint64_t DebuggerController::GetBreakpointSkipCount(uint64_t address)
+{
+	return m_state->GetBreakpoints()->GetSkipCountAbsolute(address);
+}
+
+
+uint64_t DebuggerController::GetBreakpointSkipCount(const ModuleNameAndOffset& address)
+{
+	return m_state->GetBreakpoints()->GetSkipCountOffset(address);
+}
+
+
+void DebuggerController::SetBreakpointScriptRunner(BreakpointScriptRunner runner)
+{
+	std::lock_guard lock(s_scriptRunnerMutex);
+	s_scriptRunner = std::move(runner);
+}
+
+
+bool DebuggerController::RefuseCallFromScript()
+{
+	if (!t_runningBreakpointScript || t_controllerOnWorker != this)
+		return false;
+
+	LogError("A breakpoint script cannot resume, step, or stop the target. Return False from the script to keep "
+		"the target running.");
+	return true;
+}
+
+
+bool DebuggerController::RunBreakpointScript(uint64_t address)
+{
+	const std::string scriptPath = GetBreakpointScriptPath(address);
+	if (scriptPath.empty())
+		return true;
+
+	// A background script does not change what the breakpoint does, so the target stops. The script is started once
+	// the stop has been applied, so that it sees the stopped target.
+	if (GetBreakpointScriptInBackground(address))
+	{
+		m_pendingBackgroundScript = {address, scriptPath};
+		return true;
+	}
+
+	// The cached IP is normally only set once a stop is announced, which has not happened yet
+	const uint64_t previousIP = m_currentIP;
+	m_currentIP = address;
+	t_runningBreakpointScript = true;
+	const bool stop = CallBreakpointScriptRunner(address, scriptPath, false);
+	t_runningBreakpointScript = false;
+	m_currentIP = previousIP;
+	return stop;
+}
+
+
+bool DebuggerController::CallBreakpointScriptRunner(uint64_t address, const std::string& scriptPath, bool background)
+{
+	BreakpointScriptRunner runner;
+	{
+		std::lock_guard lock(s_scriptRunnerMutex);
+		runner = s_scriptRunner;
+	}
+	if (!runner)
+	{
+		LogWarn("Cannot run breakpoint script %s because Python is not available", scriptPath.c_str());
+		return true;
+	}
+
+	return runner(this, address, scriptPath, background);
 }
 
 
@@ -1645,6 +1832,9 @@ std::vector<DebugFrame> DebuggerController::GetFramesOfThread(uint64_t tid)
 
 bool DebuggerController::Restart()
 {
+	if (RefuseCallFromScript())
+		return false;
+
 	if (!m_state->IsConnected())
 		return false;
 
@@ -1671,6 +1861,9 @@ DebugStopReason DebuggerController::RestartAndWaitOnWorker()
 
 DebugStopReason DebuggerController::RestartAndWait(std::chrono::milliseconds timeout)
 {
+	if (RefuseCallFromScript())
+		return InternalError;
+
 	if (!m_state->IsConnected())
 		return InvalidStatusOrOperation;
 
@@ -1728,6 +1921,9 @@ bool DebuggerController::IsConnectedToDebugServer()
 
 void DebuggerController::Detach()
 {
+	if (RefuseCallFromScript())
+		return;
+
 	if (!m_state->IsConnected())
 		return;
 
@@ -1752,6 +1948,9 @@ void DebuggerController::DetachAndWaitOnWorker()
 
 void DebuggerController::DetachAndWait(std::chrono::milliseconds timeout)
 {
+	if (RefuseCallFromScript())
+		return;
+
 	if (!m_state->IsConnected())
 		return;
 
@@ -1768,6 +1967,9 @@ void DebuggerController::DetachAndWait(std::chrono::milliseconds timeout)
 
 void DebuggerController::Quit()
 {
+	if (RefuseCallFromScript())
+		return;
+
 	if (!m_state->IsConnected())
 		return;
 
@@ -1803,6 +2005,9 @@ void DebuggerController::QuitAndWaitOnWorker()
 
 void DebuggerController::QuitAndWait(std::chrono::milliseconds timeout)
 {
+	if (RefuseCallFromScript())
+		return;
+
 	if (!m_state->IsConnected())
 		return;
 
@@ -1819,6 +2024,9 @@ void DebuggerController::QuitAndWait(std::chrono::milliseconds timeout)
 
 bool DebuggerController::Pause()
 {
+	if (RefuseCallFromScript())
+		return false;
+
 	if (!m_state->IsConnected())
 		return false;
 
@@ -1840,6 +2048,9 @@ DebugStopReason DebuggerController::PauseAndWaitInternal()
 
 DebugStopReason DebuggerController::PauseAndWait(std::chrono::milliseconds timeout)
 {
+	if (RefuseCallFromScript())
+		return InternalError;
+
 	if (!m_state->IsConnected())
 		return InvalidStatusOrOperation;
 
@@ -2185,6 +2396,12 @@ void DebuggerController::ApplyOwnStateForEvent(const DebuggerEvent& event)
 		AddRegisterValuesToExpressionParser();
 		AddModuleValuesToExpressionParser();
 		RecordTTDPosition();
+		if (m_pendingBackgroundScript)
+		{
+			const auto [address, scriptPath] = *m_pendingBackgroundScript;
+			m_pendingBackgroundScript.reset();
+			CallBreakpointScriptRunner(address, scriptPath, true);
+		}
 		break;
 	}
 	case ActiveThreadChangedEvent:
@@ -2420,7 +2637,7 @@ DebugStopReason DebuggerController::WaitForAdapterStop()
 
 bool DebuggerController::ShouldSilentResumeAfterStop()
 {
-	// Only breakpoint stops are candidates for silent resume on a false condition.
+	// Only breakpoint stops are candidates for silent resume.
 	// Step operations always surface, even if they land on a breakpoint.
 	bool isStepOperation = (m_lastOperation == DebugAdapterStepInto)
 		|| (m_lastOperation == DebugAdapterStepOver)
@@ -2441,10 +2658,12 @@ bool DebuggerController::ShouldSilentResumeAfterStop()
 	uint64_t ip = m_state->IP();
 	if (!m_state->GetBreakpoints()->ContainsAbsolute(ip))
 		return false;
-	if (EvaluateBreakpointCondition(ip))
-		return false;
+	if (!EvaluateBreakpointCondition(ip))
+		return true;
+	if (m_state->GetBreakpoints()->RecordHit(ip))
+		return true;
 
-	return true;
+	return !RunBreakpointScript(ip);
 }
 
 
@@ -3394,6 +3613,9 @@ DebugStopReason DebuggerController::ExecuteAdapterAndWait(const DebugAdapterOper
 	}
 
 	m_lastOperation = operation;
+	m_pendingBackgroundScript.reset();
+	if (operation == DebugAdapterLaunch || operation == DebugAdapterAttach || operation == DebugAdapterConnect)
+		m_state->GetBreakpoints()->ResetHitCounts();
 
 	bool resumeOK = false;
 	bool operationRequested = false;
@@ -3476,9 +3698,10 @@ DebugStopReason DebuggerController::ExecuteAdapterAndWait(const DebugAdapterOper
 	}
 	else
 	{
-		// Loop: wait for the adapter to stop. If the stop is a breakpoint whose
-		// condition evaluates to false (and the user didn't explicitly step or
-		// request a break), silently resume and wait again. Otherwise return.
+		// Loop: wait for the adapter to stop. If the stop is a breakpoint that should
+		// not stop the target (false condition, skipped hit, or a script that returned
+		// False), and the user didn't explicitly step or request a break, silently
+		// resume and wait again. Otherwise return.
 		while (true)
 		{
 			reason = WaitForAdapterStop();
@@ -3490,7 +3713,8 @@ DebugStopReason DebuggerController::ExecuteAdapterAndWait(const DebugAdapterOper
 				bool resumed;
 				{
 					std::lock_guard<std::recursive_mutex> resumeLock(m_state->AdapterAccessMutex());
-					resumed = m_adapter && m_adapter->Go();
+					resumed = m_adapter
+						&& (operation == DebugAdapterGoReverse ? m_adapter->GoReverse() : m_adapter->Go());
 				}
 				if (!resumed)
 				{

@@ -14,9 +14,9 @@ import unittest
 
 from binaryninja import load, Settings
 try:
-    from debugger import DebuggerController, DebugStopReason, DebugBreakpointType
+    from debugger import DebuggerController, DebugStopReason, DebugBreakpointType, ModuleNameAndOffset
 except:
-    from binaryninja.debugger import DebuggerController, DebugStopReason, DebugBreakpointType
+    from binaryninja.debugger import DebuggerController, DebugStopReason, DebugBreakpointType, ModuleNameAndOffset
 
 # 'helloworld' -> '{BN_SOURCE_ROOT}\public\debugger\test\binaries\Windows-x64\helloworld.exe' (windows)
 # 'helloworld' -> '{BN_SOURCE_ROOT}/public/debugger/test/binaries/Darwin/arm64/helloworld' (linux, macOS)
@@ -385,6 +385,126 @@ class DebuggerAPI(unittest.TestCase):
         self.assertTrue(any(bp.address == entry for bp in dbg.breakpoints))
         dbg.delete_breakpoint(entry)
         self.assertFalse(any(bp.address == entry for bp in dbg.breakpoints))
+
+    def test_breakpoint_saved_in_database(self):
+        fpath = name_to_fpath('helloworld', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        software = ModuleNameAndOffset(dbg.input_file, 0x100)
+        dbg.add_breakpoint(software)
+        self.assertTrue(dbg.set_breakpoint_script_path(software, 'script.py'))
+        self.assertTrue(dbg.set_breakpoint_script_in_background(software, True))
+        self.assertTrue(dbg.set_breakpoint_skip_count(software, 3))
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, 'breakpoints.bndb')
+            self.assertTrue(bv.create_database(database))
+            reloaded_bv = load(database)
+            breakpoints = {bp.offset: bp for bp in self.create_debugger(reloaded_bv).breakpoints}
+            reloaded_bv.file.close()
+
+        self.assertEqual(breakpoints[0x100].script_path, 'script.py')
+        self.assertTrue(breakpoints[0x100].script_in_background)
+        self.assertEqual(breakpoints[0x100].skip_count, 3)
+
+    def test_breakpoint_script(self):
+        fpath = name_to_fpath('helloworld', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        entry = ModuleNameAndOffset(dbg.input_file, bv.entry_point - bv.start)
+        dbg.add_breakpoint(entry)
+
+        with tempfile.TemporaryDirectory() as directory:
+            script = os.path.join(directory, 'script.py')
+            output = os.path.join(directory, 'output.txt')
+            self.assertTrue(dbg.set_breakpoint_script_path(entry, script))
+
+            def launch_with_script(body):
+                if os.path.exists(output):
+                    os.remove(output)
+                with open(script, 'w') as f:
+                    f.write(f'def record(value):\n    with open({output!r}, "w") as f:\n        f.write(str(value))\n' + body)
+                return dbg.launch_and_wait()
+
+            def recorded():
+                with open(output) as f:
+                    return f.read()
+
+            self.assertEqual(launch_with_script('record(address == dbg.ip)\nreturn False\n'),
+                             DebugStopReason.ProcessExited)
+            self.assertEqual(recorded(), 'True')
+
+            # Returning nothing leaves the target stopped
+            self.assertEqual(launch_with_script('record("ran")\n'), DebugStopReason.Breakpoint)
+            self.assertEqual(recorded(), 'ran')
+            dbg.quit_and_wait()
+
+            # go() raises, so the script ends there and the target stays stopped
+            self.assertEqual(launch_with_script('record("before")\ndbg.go()\nrecord("after")\nreturn False\n'),
+                             DebugStopReason.Breakpoint)
+            self.assertEqual(recorded(), 'before')
+            dbg.quit_and_wait()
+
+    def test_breakpoint_script_in_background(self):
+        fpath = name_to_fpath('helloworld', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        entry = ModuleNameAndOffset(dbg.input_file, bv.entry_point - bv.start)
+        dbg.add_breakpoint(entry)
+
+        with tempfile.TemporaryDirectory() as directory:
+            script = os.path.join(directory, 'script.py')
+            release = os.path.join(directory, 'release')
+            output = os.path.join(directory, 'output.txt')
+            # The script waits for a file that only appears after the launch has returned, which it can only do if
+            # the breakpoint does not wait for the script
+            with open(script, 'w') as f:
+                f.write('import os, time\n'
+                        f'deadline = time.time() + 30\n'
+                        f'while not os.path.exists({release!r}) and time.time() < deadline:\n'
+                        '    time.sleep(0.05)\n'
+                        f'with open({output + ".tmp"!r}, "w") as f:\n'
+                        '    f.write(f"{dbg.get_breakpoint_script_in_background(address)} {address == dbg.ip}")\n'
+                        f'os.replace({output + ".tmp"!r}, {output!r})\n')
+            self.assertTrue(dbg.set_breakpoint_script_path(entry, script))
+            self.assertTrue(dbg.set_breakpoint_script_in_background(entry, True))
+
+            # The target stops at the breakpoint, as it would without a script
+            self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+            self.assertFalse(os.path.exists(output))
+            open(release, 'w').close()
+            deadline = time.time() + 30
+            while not os.path.exists(output) and time.time() < deadline:
+                time.sleep(0.05)
+            with open(output) as f:
+                self.assertEqual(f.read(), 'True True')
+            dbg.quit_and_wait()
+
+    def test_breakpoint_skip_count(self):
+        # main() calls hello() four times
+        fpath = name_to_fpath('helloworld_func', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        hello = (bv.get_functions_by_name('hello') or bv.get_functions_by_name('_hello'))[0]
+        location = ModuleNameAndOffset(dbg.input_file, hello.start - bv.start)
+        dbg.add_breakpoint(location)
+
+        def count_stops():
+            self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+            stops = 0
+            while dbg.go_and_wait() != DebugStopReason.ProcessExited:
+                stops += 1
+                self.assertLessEqual(stops, 4)
+            return stops
+
+        self.assertEqual(count_stops(), 4)
+        self.assertTrue(dbg.set_breakpoint_skip_count(location, 3))
+        self.assertEqual(dbg.get_breakpoint_skip_count(location), 3)
+        self.assertEqual(count_stops(), 1)
+        # The hits are counted again from zero after a relaunch
+        self.assertEqual(count_stops(), 1)
+        self.assertTrue(dbg.set_breakpoint_skip_count(location, 4))
+        self.assertEqual(count_stops(), 0)
 
     def test_breakpoint_condition(self):
         fpath = name_to_fpath('helloworld', self.arch)

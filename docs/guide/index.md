@@ -106,13 +106,62 @@ The context menu of the widget offers several options:
 
 - **Jump to Breakpoint**: Navigate to the breakpoint address
 - **Remove Breakpoint**: Delete the selected breakpoint
-- **Add Breakpoint...**: Add a new software breakpoint at a specified address
-- **Add Hardware Breakpoint...**: Open the hardware breakpoint dialog to add a hardware breakpoint or watchpoint
+- **Add Breakpoint with Options...**: Add a new breakpoint of any type, along with its condition and other settings
 - **Toggle Enabled**: Enable or disable the selected breakpoint(s)
-- **Edit Condition...**: Set or modify a conditional expression for the breakpoint
+- **Edit Breakpoint...**: Change the condition, skip count, or Python script of the breakpoint
 - **Enable All Breakpoints**: Enable all breakpoints
 - **Disable All Breakpoints**: Disable all breakpoints
 - **Solo Breakpoint**: Disable all breakpoints except the selected one
+
+##### Add/Edit Breakpoint Dialog
+
+The dialog has the following fields. The address, type, and size cannot be changed on an existing breakpoint.
+
+- **Address**: An address or expression, e.g., a function name
+- **Type**: Software, or one of the hardware breakpoint and watchpoint types
+- **Size**: The number of bytes a watchpoint covers
+- **Condition**: See [Conditional Breakpoints](#conditional-breakpoints)
+- **Skip Hits**: The number of hits to ignore each time the target is launched, attached, or connected to
+- **Python Script**: The path of a Python file to run when the breakpoint is hit. See [Breakpoint Scripts](#breakpoint-scripts)
+- **Run script in background**: Do not wait for the script when the breakpoint is hit
+
+Conditions, skip counts, and scripts are not available for watchpoints.
+
+##### Breakpoint Scripts
+
+A breakpoint can run a Python file every time it is hit. This is not available in Binary Ninja Free, which stops at such a breakpoint and logs a warning. The condition is checked first, then the skip count, and the script runs last. Only the path of the file is saved in the database, not its contents.
+
+The script has these variables:
+
+- `dbg`: the `DebuggerController`
+- `bv`: the `BinaryView` of the debugger
+- `address`: the address of the breakpoint
+
+`return False` to keep the target running. The target stops if the script returns anything else, returns nothing, or raises an exception. `print` writes to the Log.
+
+```python
+print(f'x0 = {dbg.get_reg_value("x0"):#x}')
+return False
+```
+
+A script cannot resume or step the target itself, and `dbg.go()` raises an error. Return `False` instead.
+
+The breakpoint waits for the script to finish. For slow work, such as network requests, check **Run script in background**. The target then stops at the breakpoint as it would without a script, and the script runs at the same time, so its return value is ignored. Background scripts run one at a time, in the order of the hits. Unlike other scripts, they can control the target in any way, e.g., call `dbg.go()` or `dbg.step_into_and_wait()` when their work is done.
+
+A script can ask the debugger how it is running:
+
+```python
+if dbg.get_breakpoint_script_in_background(address):
+    print('running in the background')
+```
+
+Opening a database does not run anything, but a breakpoint in it can point to any file your computer can read. Check the script paths of a database you did not create before debugging it.
+
+```python
+dbg.set_breakpoint_script_path(0x401000, "/path/to/script.py")
+dbg.set_breakpoint_script_in_background(0x401000, True)
+dbg.set_breakpoint_skip_count(0x401000, 10)
+```
 
 ##### Conditional Breakpoints
 
@@ -316,7 +365,9 @@ Among these actions, target control actions, e.g., `Run`/`Step Into` have the sa
 
 `Toggle Breakpoint` adds a breakpoint at the current location if there is no breakpoint; otherwise, the existing breakpoint is removed.
 
-`Edit Breakpoint Condition...` allows you to set or modify a condition for the breakpoint at the current location. See [Conditional Breakpoints](#conditional-breakpoints) for more details.
+`Add Breakpoint with Options...` (`F3`) adds a breakpoint at the current location through the [Add/Edit Breakpoint dialog](#addedit-breakpoint-dialog). If there is already a breakpoint there, it is edited instead.
+
+`Edit Breakpoint...` opens the [Add/Edit Breakpoint dialog](#addedit-breakpoint-dialog) for the breakpoint at the current location.
 
 `Run To Here` lets the target execute until the current line is hit.
 
@@ -500,8 +551,8 @@ Hardware breakpoints use CPU debug registers to monitor code execution or memory
 
 ![](../../img/debugger/hardware_breakpoint_dialog.png)
 
-1. Press `F3` or select `Debugger` -> `Add Hardware Breakpoint...` from the menu
-2. Alternatively, right-click in the Breakpoint Widget and select `Add Hardware Breakpoint...`
+1. Press `F3` or select `Debugger` -> `Add Breakpoint with Options...` from the menu
+2. Alternatively, right-click in the Breakpoint Widget and select `Add Breakpoint with Options...`
 3. In the dialog, configure:
    - **Address**: The memory address for the breakpoint (hexadecimal)
    - **Type**: The type of hardware breakpoint:
@@ -558,9 +609,11 @@ Conditional breakpoints pause execution only when a specified condition is true.
 
 1. First, add a regular breakpoint at the desired location
 2. Right-click the breakpoint in the Breakpoint Widget
-3. Select `Edit Condition...` from the context menu
-4. Enter the condition expression in the dialog
+3. Select `Edit Breakpoint...` from the context menu
+4. Enter the condition expression in the Condition field
 5. Click OK to save the condition
+
+You can also enter the condition while adding the breakpoint, by pressing `F3` (`Add Breakpoint with Options...`).
 
 The condition will be displayed in the Condition column of the Breakpoint Widget.
 
@@ -573,8 +626,8 @@ To remove a condition, edit it and clear the text field.
 You can also set a conditional breakpoint directly from the disassembly view:
 
 1. Right-click on a line that has a breakpoint
-2. Select `Edit Breakpoint Condition...`
-3. Enter the condition expression
+2. Select `Edit Breakpoint...`
+3. Enter the condition expression in the Condition field
 
 #### Using the API
 
