@@ -160,8 +160,10 @@ been run at all, and `--connect` and the GDB MI setup are untested.
 `remote_debugging_test.py` starts a debug server on the loopback interface and debugs through it:
 `debugserver` or `lldb-server gdbserver` (connecting to a remote process) and `lldb-server platform`
 (launching and attaching through a debug server) on Linux and macOS, and `dbgsrv.exe` on Windows. No
-second host or manually started server is needed. The LLDB attach test is skipped on Linux when
-`kernel.yama.ptrace_scope` forbids attaching.
+second host or manually started server is needed.
+
+On Linux, the attach tests let any process attach to their target, so they run with the common
+`kernel.yama.ptrace_scope` value of 1. They are skipped when it is 3, or 2 without root.
 
 On macOS, `scripts/run_local_tests.py` runs them with the rest of the tests against a local standalone
 build, using that build's plugin, debug servers and an isolated user directory:
