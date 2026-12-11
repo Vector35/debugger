@@ -158,13 +158,11 @@ private slots:
 	void remove();
 	void onDoubleClicked();
 	void add();
-	void addSoftwareBreakpoint();
-	void addHardwareBreakpoint();
 	void toggleSelected();
 	void enableAll();
 	void disableAll();
 	void soloSelected();
-	void editCondition();
+	void editBreakpoint();
 
 public slots:
 	void updateContent();

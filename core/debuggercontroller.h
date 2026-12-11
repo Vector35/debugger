@@ -39,6 +39,8 @@ namespace BinaryNinjaDebugger {
 	// nullptr otherwise. Used by DebuggerController::Submit to detect re-entrant calls
 	// without needing to synchronize a thread::id field across threads.
 	extern thread_local DebuggerController* t_controllerOnWorker;
+	// Set while the worker thread runs a breakpoint script, which must not queue work for the worker
+	extern thread_local bool t_runningBreakpointScript;
 
 	struct DebuggerEventCallback
 	{
@@ -206,6 +208,11 @@ namespace BinaryNinjaDebugger {
 		void AddRegisterValuesToExpressionParser();
 		void AddModuleValuesToExpressionParser();
 		bool EvaluateBreakpointCondition(uint64_t address);
+		// Handle the script of a breakpoint that was hit, and return whether the target should stay stopped
+		bool RunBreakpointScript(uint64_t address);
+		bool CallBreakpointScriptRunner(uint64_t address, const std::string& scriptPath, bool background);
+		// The address and path of a background script to start once the stop has been applied
+		std::optional<std::pair<uint64_t, std::string>> m_pendingBackgroundScript;
 		bool CreateDebuggerBinaryView();
 
 		DebugStopReason StepIntoIL(BNFunctionGraphType il);
@@ -341,6 +348,10 @@ namespace BinaryNinjaDebugger {
 		bool m_interruptShouldExit = false;
 		void InterruptThreadMain();
 
+		// A breakpoint script runs while the worker waits for it, so it cannot ask the worker to do anything. Returns
+		// whether that is where the call came from, and logs an error if so.
+		bool RefuseCallFromScript();
+
 		// Submit work onto the controller's worker thread. Strictly for external callers
 		// (UI / FFI / plugins / adapter event threads). Worker code chains compound
 		// operations as direct calls to the *OnWorker / *Internal helpers -- it does NOT
@@ -350,10 +361,13 @@ namespace BinaryNinjaDebugger {
 		template<typename F>
 		auto Submit(F&& f) -> std::future<std::invoke_result_t<F>>
 		{
-			BN_RELEASE_ASSERT(t_controllerOnWorker != this);
 			using R = std::invoke_result_t<F>;
 			auto task = std::make_shared<std::packaged_task<R()>>(std::forward<F>(f));
 			auto future = task->get_future();
+
+			if (RefuseCallFromScript())
+				return future;
+			BN_RELEASE_ASSERT(t_controllerOnWorker != this);
 
 			{
 				std::lock_guard<std::mutex> lock(m_workQueueMutex);
@@ -382,11 +396,12 @@ namespace BinaryNinjaDebugger {
 		auto SubmitAndWait(F&& f, std::chrono::milliseconds timeout)
 			-> std::invoke_result_t<F>
 		{
-			BN_RELEASE_ASSERT(t_controllerOnWorker != this);
 			using R = std::invoke_result_t<F>;
-			if (std::this_thread::get_id() == m_dispatcherThreadId)
+			const bool fromScript = RefuseCallFromScript();
+			if (fromScript || std::this_thread::get_id() == m_dispatcherThreadId)
 			{
-				LogError("Synchronous debugger API called from debugger callback thread; use async APIs from callbacks");
+				if (!fromScript)
+					LogError("Synchronous debugger API called from debugger callback thread; use async APIs from callbacks");
 				if constexpr (std::is_void_v<R>)
 					return;
 				else if constexpr (std::is_same_v<R, DebugStopReason>)
@@ -394,6 +409,7 @@ namespace BinaryNinjaDebugger {
 				else
 					return R {};
 			}
+			BN_RELEASE_ASSERT(t_controllerOnWorker != this);
 			auto fut = Submit(std::forward<F>(f));
 			if (timeout != std::chrono::milliseconds::max())
 			{
@@ -457,6 +473,24 @@ namespace BinaryNinjaDebugger {
 		bool SetBreakpointCondition(const ModuleNameAndOffset& address, const std::string& condition);
 		std::string GetBreakpointCondition(uint64_t address);
 		std::string GetBreakpointCondition(const ModuleNameAndOffset& address);
+		bool SetBreakpointScriptPath(uint64_t address, const std::string& scriptPath);
+		bool SetBreakpointScriptPath(const ModuleNameAndOffset& address, const std::string& scriptPath);
+		std::string GetBreakpointScriptPath(uint64_t address);
+		std::string GetBreakpointScriptPath(const ModuleNameAndOffset& address);
+		bool SetBreakpointScriptInBackground(uint64_t address, bool background);
+		bool SetBreakpointScriptInBackground(const ModuleNameAndOffset& address, bool background);
+		bool GetBreakpointScriptInBackground(uint64_t address);
+		bool GetBreakpointScriptInBackground(const ModuleNameAndOffset& address);
+		bool SetBreakpointSkipCount(uint64_t address, uint64_t skipCount);
+		bool SetBreakpointSkipCount(const ModuleNameAndOffset& address, uint64_t skipCount);
+		uint64_t GetBreakpointSkipCount(uint64_t address);
+		uint64_t GetBreakpointSkipCount(const ModuleNameAndOffset& address);
+
+		// Runs the script of a breakpoint that was hit, and returns whether the target should stay stopped. A script
+		// that runs in the background is only started, and the return value is ignored.
+		using BreakpointScriptRunner = std::function<bool(
+			DebuggerController* controller, uint64_t address, const std::string& scriptPath, bool background)>;
+		static void SetBreakpointScriptRunner(BreakpointScriptRunner runner);
 
 		// hardware breakpoints
 		// Hardware breakpoint methods - absolute address

@@ -104,6 +104,10 @@ namespace BinaryNinjaDebugger {
 		ModuleNameAndOffset location;
 		bool enabled = true;
 		std::string condition;
+		std::string scriptPath;        // Python script file to run when the breakpoint is hit
+		bool scriptInBackground = false;  // Do not wait for the script when the breakpoint is hit
+		uint64_t skipCount = 0;        // Number of hits to ignore after the target starts
+		uint64_t hitCount = 0;         // Hits since the target started, not saved
 
 		uint64_t address = 0;          // Absolute address (for absolute addressing or resolved relative)
 		DebugBreakpointType type = SoftwareBreakpoint;  // Breakpoint type (Software, HardwareExecute, etc.)
@@ -147,6 +151,24 @@ namespace BinaryNinjaDebugger {
 		bool HasConditionAbsolute(uint64_t address);
 		bool HasConditionOffset(const ModuleNameAndOffset& address);
 
+		bool SetScriptPathAbsolute(uint64_t remoteAddress, const std::string& scriptPath);
+		bool SetScriptPathOffset(const ModuleNameAndOffset& address, const std::string& scriptPath);
+		std::string GetScriptPathAbsolute(uint64_t address);
+		std::string GetScriptPathOffset(const ModuleNameAndOffset& address);
+
+		bool SetScriptInBackgroundAbsolute(uint64_t remoteAddress, bool background);
+		bool SetScriptInBackgroundOffset(const ModuleNameAndOffset& address, bool background);
+		bool GetScriptInBackgroundAbsolute(uint64_t address);
+		bool GetScriptInBackgroundOffset(const ModuleNameAndOffset& address);
+
+		bool SetSkipCountAbsolute(uint64_t remoteAddress, uint64_t skipCount);
+		bool SetSkipCountOffset(const ModuleNameAndOffset& address, uint64_t skipCount);
+		uint64_t GetSkipCountAbsolute(uint64_t address);
+		uint64_t GetSkipCountOffset(const ModuleNameAndOffset& address);
+		// Count a hit of the breakpoint at the address, and return whether it should be skipped
+		bool RecordHit(uint64_t address);
+		void ResetHitCounts();
+
 		// Hardware breakpoint methods
 		bool AddHardwareBreakpoint(uint64_t address, DebugBreakpointType type, size_t size);
 		bool RemoveHardwareBreakpoint(uint64_t address, DebugBreakpointType type, size_t size);
@@ -165,6 +187,9 @@ namespace BinaryNinjaDebugger {
 		// Find breakpoint by address, handling module name differences via absolute address comparison
 		std::vector<BreakpointEntry>::iterator FindBreakpoint(const ModuleNameAndOffset& address);
 		std::vector<BreakpointEntry>::const_iterator FindBreakpoint(const ModuleNameAndOffset& address) const;
+
+		// Find a breakpoint that can have a script or skip count, and log why if there is none
+		std::vector<BreakpointEntry>::iterator FindExecutionBreakpoint(const ModuleNameAndOffset& address);
 	};
 
 

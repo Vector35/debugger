@@ -390,6 +390,9 @@ namespace BinaryNinjaDebuggerAPI {
 		std::string condition;
 		DebugBreakpointType type = SoftwareBreakpoint;
 		size_t size = 1;  // Size in bytes for hardware breakpoints/watchpoints (1, 2, 4, 8)
+		std::string scriptPath;  // Empty if no script
+		bool scriptInBackground = false;  // Whether the breakpoint does not wait for the script
+		uint64_t skipCount = 0;  // Number of hits to ignore after the target starts
 	};
 
 
@@ -837,6 +840,22 @@ namespace BinaryNinjaDebuggerAPI {
 		bool SetBreakpointCondition(const ModuleNameAndOffset& address, const std::string& condition);
 		std::string GetBreakpointCondition(uint64_t address);
 		std::string GetBreakpointCondition(const ModuleNameAndOffset& address);
+		// The script and skip count setters return false if there is no breakpoint at the location, or it is a
+		// watchpoint. A script path is a Python file that runs when the breakpoint is hit, or empty for none.
+		bool SetBreakpointScriptPath(uint64_t address, const std::string& scriptPath);
+		bool SetBreakpointScriptPath(const ModuleNameAndOffset& address, const std::string& scriptPath);
+		std::string GetBreakpointScriptPath(uint64_t address);
+		std::string GetBreakpointScriptPath(const ModuleNameAndOffset& address);
+		// Whether the breakpoint does not wait for its script
+		bool SetBreakpointScriptInBackground(uint64_t address, bool background);
+		bool SetBreakpointScriptInBackground(const ModuleNameAndOffset& address, bool background);
+		bool GetBreakpointScriptInBackground(uint64_t address);
+		bool GetBreakpointScriptInBackground(const ModuleNameAndOffset& address);
+		// The number of hits to ignore after the target is launched, attached, or connected to
+		bool SetBreakpointSkipCount(uint64_t address, uint64_t skipCount);
+		bool SetBreakpointSkipCount(const ModuleNameAndOffset& address, uint64_t skipCount);
+		uint64_t GetBreakpointSkipCount(uint64_t address);
+		uint64_t GetBreakpointSkipCount(const ModuleNameAndOffset& address);
 
 		// Hardware breakpoint and watchpoint support - absolute address
 		bool AddHardwareBreakpoint(uint64_t address, DebugBreakpointType type, size_t size = 1);

@@ -642,6 +642,25 @@ std::vector<BreakpointEntry>::const_iterator DebuggerBreakpoints::FindBreakpoint
 }
 
 
+std::vector<BreakpointEntry>::iterator DebuggerBreakpoints::FindExecutionBreakpoint(const ModuleNameAndOffset& address)
+{
+	auto it = FindBreakpoint(address);
+	if (it == m_breakpoints.end())
+	{
+		LogWarn("There is no breakpoint at %s + 0x%" PRIx64, address.module.c_str(), address.offset);
+		return it;
+	}
+
+	if (it->IsHardware() && it->type != HardwareExecuteBreakpoint)
+	{
+		LogWarn("A watchpoint cannot have a script or skip count");
+		return m_breakpoints.end();
+	}
+
+	return it;
+}
+
+
 bool DebuggerBreakpoints::AddAbsolute(uint64_t remoteAddress)
 {
 	if (!m_state->GetAdapter())
@@ -856,6 +875,135 @@ bool DebuggerBreakpoints::HasConditionOffset(const ModuleNameAndOffset& address)
 {
 	auto it = FindBreakpoint(address);
 	return it != m_breakpoints.end() && !it->condition.empty();
+}
+
+
+bool DebuggerBreakpoints::SetScriptPathAbsolute(const uint64_t remoteAddress, const std::string& scriptPath)
+{
+	const ModuleNameAndOffset info = m_state->GetModules()->AbsoluteAddressToRelative(remoteAddress);
+	return SetScriptPathOffset(info, scriptPath);
+}
+
+
+bool DebuggerBreakpoints::SetScriptPathOffset(const ModuleNameAndOffset& address, const std::string& scriptPath)
+{
+	auto it = FindExecutionBreakpoint(address);
+	if (it == m_breakpoints.end())
+		return false;
+
+	it->scriptPath = scriptPath;
+	SerializeMetadata();
+	return true;
+}
+
+
+std::string DebuggerBreakpoints::GetScriptPathAbsolute(const uint64_t address)
+{
+	for (const auto& bp : m_breakpoints)
+	{
+		if (m_state->GetModules()->RelativeAddressToAbsolute(bp.location) == address)
+			return bp.scriptPath;
+	}
+	return "";
+}
+
+
+std::string DebuggerBreakpoints::GetScriptPathOffset(const ModuleNameAndOffset& address)
+{
+	auto it = FindBreakpoint(address);
+	return it != m_breakpoints.end() ? it->scriptPath : "";
+}
+
+
+bool DebuggerBreakpoints::SetScriptInBackgroundAbsolute(const uint64_t remoteAddress, const bool background)
+{
+	const ModuleNameAndOffset info = m_state->GetModules()->AbsoluteAddressToRelative(remoteAddress);
+	return SetScriptInBackgroundOffset(info, background);
+}
+
+
+bool DebuggerBreakpoints::SetScriptInBackgroundOffset(const ModuleNameAndOffset& address, const bool background)
+{
+	auto it = FindExecutionBreakpoint(address);
+	if (it == m_breakpoints.end())
+		return false;
+
+	it->scriptInBackground = background;
+	SerializeMetadata();
+	return true;
+}
+
+
+bool DebuggerBreakpoints::GetScriptInBackgroundAbsolute(const uint64_t address)
+{
+	for (const auto& bp : m_breakpoints)
+	{
+		if (m_state->GetModules()->RelativeAddressToAbsolute(bp.location) == address)
+			return bp.scriptInBackground;
+	}
+	return false;
+}
+
+
+bool DebuggerBreakpoints::GetScriptInBackgroundOffset(const ModuleNameAndOffset& address)
+{
+	auto it = FindBreakpoint(address);
+	return it != m_breakpoints.end() && it->scriptInBackground;
+}
+
+
+bool DebuggerBreakpoints::SetSkipCountAbsolute(const uint64_t remoteAddress, const uint64_t skipCount)
+{
+	const ModuleNameAndOffset info = m_state->GetModules()->AbsoluteAddressToRelative(remoteAddress);
+	return SetSkipCountOffset(info, skipCount);
+}
+
+
+bool DebuggerBreakpoints::SetSkipCountOffset(const ModuleNameAndOffset& address, const uint64_t skipCount)
+{
+	auto it = FindExecutionBreakpoint(address);
+	if (it == m_breakpoints.end())
+		return false;
+
+	it->skipCount = skipCount;
+	SerializeMetadata();
+	return true;
+}
+
+
+uint64_t DebuggerBreakpoints::GetSkipCountAbsolute(const uint64_t address)
+{
+	for (const auto& bp : m_breakpoints)
+	{
+		if (m_state->GetModules()->RelativeAddressToAbsolute(bp.location) == address)
+			return bp.skipCount;
+	}
+	return 0;
+}
+
+
+uint64_t DebuggerBreakpoints::GetSkipCountOffset(const ModuleNameAndOffset& address)
+{
+	auto it = FindBreakpoint(address);
+	return it != m_breakpoints.end() ? it->skipCount : 0;
+}
+
+
+bool DebuggerBreakpoints::RecordHit(const uint64_t address)
+{
+	for (auto& bp : m_breakpoints)
+	{
+		if (m_state->GetModules()->RelativeAddressToAbsolute(bp.location) == address)
+			return ++bp.hitCount <= bp.skipCount;
+	}
+	return false;
+}
+
+
+void DebuggerBreakpoints::ResetHitCounts()
+{
+	for (auto& bp : m_breakpoints)
+		bp.hitCount = 0;
 }
 
 
@@ -1160,6 +1308,15 @@ void DebuggerBreakpoints::SerializeMetadata()
 		info["offset"] = new Metadata(bp.location.offset);
 		info["enabled"] = new Metadata(bp.enabled);
 
+		if (!bp.scriptPath.empty())
+			info["scriptPath"] = new Metadata(bp.scriptPath);
+
+		if (bp.scriptInBackground)
+			info["scriptInBackground"] = new Metadata(true);
+
+		if (bp.skipCount != 0)
+			info["skipCount"] = new Metadata(bp.skipCount);
+
 		if (!bp.condition.empty())
 			info["condition"] = new Metadata(bp.condition);
 
@@ -1194,6 +1351,11 @@ void DebuggerBreakpoints::UnserializedMetadata()
 		bp.location.offset = info["offset"]->GetUnsignedInteger();
 		bp.enabled = (info["enabled"] && info["enabled"]->IsBoolean()) ? info["enabled"]->GetBoolean() : true;
 		bp.condition = (info["condition"] && info["condition"]->IsString()) ? info["condition"]->GetString() : "";
+		bp.scriptPath = (info["scriptPath"] && info["scriptPath"]->IsString()) ? info["scriptPath"]->GetString() : "";
+		if (info["scriptInBackground"] && info["scriptInBackground"]->IsBoolean())
+			bp.scriptInBackground = info["scriptInBackground"]->GetBoolean();
+		if (info["skipCount"] && info["skipCount"]->IsUnsignedInteger())
+			bp.skipCount = info["skipCount"]->GetUnsignedInteger();
 
 		m_breakpoints.push_back(bp);
 	}

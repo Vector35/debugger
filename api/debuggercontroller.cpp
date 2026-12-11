@@ -927,6 +927,9 @@ std::vector<DebugBreakpoint> DebuggerController::GetBreakpoints()
 		bp.condition = breakpoints[i].condition ? breakpoints[i].condition : "";
 		bp.type = (DebugBreakpointType)breakpoints[i].type;
 		bp.size = breakpoints[i].size;
+		bp.scriptPath = breakpoints[i].scriptPath ? breakpoints[i].scriptPath : "";
+		bp.skipCount = breakpoints[i].skipCount;
+		bp.scriptInBackground = breakpoints[i].scriptInBackground;
 		result[i] = bp;
 	}
 
@@ -1022,6 +1025,84 @@ std::string DebuggerController::GetBreakpointCondition(const ModuleNameAndOffset
 	std::string result = condition ? condition : "";
 	BNDebuggerFreeString(condition);
 	return result;
+}
+
+
+bool DebuggerController::SetBreakpointScriptPath(uint64_t address, const std::string& scriptPath)
+{
+	return BNDebuggerSetBreakpointScriptPathAbsolute(m_object, address, scriptPath.c_str());
+}
+
+
+bool DebuggerController::SetBreakpointScriptPath(const ModuleNameAndOffset& address, const std::string& scriptPath)
+{
+	return BNDebuggerSetBreakpointScriptPathRelative(m_object, address.module.c_str(), address.offset, scriptPath.c_str());
+}
+
+
+std::string DebuggerController::GetBreakpointScriptPath(uint64_t address)
+{
+	char* scriptPath = BNDebuggerGetBreakpointScriptPathAbsolute(m_object, address);
+	std::string result = scriptPath ? scriptPath : "";
+	BNDebuggerFreeString(scriptPath);
+	return result;
+}
+
+
+std::string DebuggerController::GetBreakpointScriptPath(const ModuleNameAndOffset& address)
+{
+	char* scriptPath = BNDebuggerGetBreakpointScriptPathRelative(m_object, address.module.c_str(), address.offset);
+	std::string result = scriptPath ? scriptPath : "";
+	BNDebuggerFreeString(scriptPath);
+	return result;
+}
+
+
+bool DebuggerController::SetBreakpointScriptInBackground(uint64_t address, bool background)
+{
+	return BNDebuggerSetBreakpointScriptInBackgroundAbsolute(m_object, address, background);
+}
+
+
+bool DebuggerController::SetBreakpointScriptInBackground(const ModuleNameAndOffset& address, bool background)
+{
+	return BNDebuggerSetBreakpointScriptInBackgroundRelative(m_object, address.module.c_str(), address.offset, background);
+}
+
+
+bool DebuggerController::GetBreakpointScriptInBackground(uint64_t address)
+{
+	return BNDebuggerGetBreakpointScriptInBackgroundAbsolute(m_object, address);
+}
+
+
+bool DebuggerController::GetBreakpointScriptInBackground(const ModuleNameAndOffset& address)
+{
+	return BNDebuggerGetBreakpointScriptInBackgroundRelative(m_object, address.module.c_str(), address.offset);
+}
+
+
+bool DebuggerController::SetBreakpointSkipCount(uint64_t address, uint64_t skipCount)
+{
+	return BNDebuggerSetBreakpointSkipCountAbsolute(m_object, address, skipCount);
+}
+
+
+bool DebuggerController::SetBreakpointSkipCount(const ModuleNameAndOffset& address, uint64_t skipCount)
+{
+	return BNDebuggerSetBreakpointSkipCountRelative(m_object, address.module.c_str(), address.offset, skipCount);
+}
+
+
+uint64_t DebuggerController::GetBreakpointSkipCount(uint64_t address)
+{
+	return BNDebuggerGetBreakpointSkipCountAbsolute(m_object, address);
+}
+
+
+uint64_t DebuggerController::GetBreakpointSkipCount(const ModuleNameAndOffset& address)
+{
+	return BNDebuggerGetBreakpointSkipCountRelative(m_object, address.module.c_str(), address.offset);
 }
 
 

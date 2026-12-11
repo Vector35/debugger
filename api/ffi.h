@@ -157,6 +157,9 @@ extern "C"
 		char* condition;  // NULL if no condition
 		BNDebugBreakpointType type;
 		size_t size;  // Size in bytes for hardware breakpoints/watchpoints (1, 2, 4, 8)
+		char* scriptPath;  // Empty if no script
+		bool scriptInBackground;  // Whether the breakpoint does not wait for the script
+		uint64_t skipCount;  // Number of hits to ignore after the target starts
 	} BNDebugBreakpoint;
 
 
@@ -703,6 +706,47 @@ extern "C"
 		BNDebuggerController* controller, uint64_t address);
 	DEBUGGER_FFI_API char* BNDebuggerGetBreakpointConditionRelative(
 		BNDebuggerController* controller, const char* module, uint64_t offset);
+
+	// The script and skip count setters return false if there is no breakpoint at the location, or it is a watchpoint.
+	// Strings returned by the getters are freed with BNDebuggerFreeString.
+
+	// The path of a Python file that runs when the breakpoint is hit. An empty path means no script.
+	DEBUGGER_FFI_API bool BNDebuggerSetBreakpointScriptPathAbsolute(
+		BNDebuggerController* controller, uint64_t address, const char* scriptPath);
+	DEBUGGER_FFI_API bool BNDebuggerSetBreakpointScriptPathRelative(
+		BNDebuggerController* controller, const char* module, uint64_t offset, const char* scriptPath);
+	DEBUGGER_FFI_API char* BNDebuggerGetBreakpointScriptPathAbsolute(
+		BNDebuggerController* controller, uint64_t address);
+	DEBUGGER_FFI_API char* BNDebuggerGetBreakpointScriptPathRelative(
+		BNDebuggerController* controller, const char* module, uint64_t offset);
+
+	// Whether the breakpoint does not wait for its script
+	DEBUGGER_FFI_API bool BNDebuggerSetBreakpointScriptInBackgroundAbsolute(
+		BNDebuggerController* controller, uint64_t address, bool background);
+	DEBUGGER_FFI_API bool BNDebuggerSetBreakpointScriptInBackgroundRelative(
+		BNDebuggerController* controller, const char* module, uint64_t offset, bool background);
+	DEBUGGER_FFI_API bool BNDebuggerGetBreakpointScriptInBackgroundAbsolute(
+		BNDebuggerController* controller, uint64_t address);
+	DEBUGGER_FFI_API bool BNDebuggerGetBreakpointScriptInBackgroundRelative(
+		BNDebuggerController* controller, const char* module, uint64_t offset);
+
+	// The number of hits to ignore after the target is launched, attached, or connected to
+	DEBUGGER_FFI_API bool BNDebuggerSetBreakpointSkipCountAbsolute(
+		BNDebuggerController* controller, uint64_t address, uint64_t skipCount);
+	DEBUGGER_FFI_API bool BNDebuggerSetBreakpointSkipCountRelative(
+		BNDebuggerController* controller, const char* module, uint64_t offset, uint64_t skipCount);
+	DEBUGGER_FFI_API uint64_t BNDebuggerGetBreakpointSkipCountAbsolute(
+		BNDebuggerController* controller, uint64_t address);
+	DEBUGGER_FFI_API uint64_t BNDebuggerGetBreakpointSkipCountRelative(
+		BNDebuggerController* controller, const char* module, uint64_t offset);
+
+	// The runner is called when a breakpoint with a script is hit, and returns whether the target should stay stopped.
+	// With background set, it only starts the script, and the return value is ignored. It receives a new reference to
+	// the controller, which it must free.
+	DEBUGGER_FFI_API void BNDebuggerSetBreakpointScriptRunner(
+		bool (*runner)(void* ctxt, BNDebuggerController* controller, uint64_t address, const char* scriptPath,
+			bool background),
+		void* ctxt);
 
 	// Hardware breakpoint and watchpoint support
 	DEBUGGER_FFI_API bool BNDebuggerAddHardwareBreakpoint(BNDebuggerController* controller, uint64_t address,

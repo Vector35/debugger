@@ -24,13 +24,12 @@ limitations under the License.
 #include <QStringList>
 #include <algorithm>
 #include <QMouseEvent>
-#include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
 #include <QStyleOptionButton>
 #include "breakpointswidget.h"
 #include "base/assertions.h"
-#include "hardwarebreakpointdialog.h"
+#include "breakpointdialog.h"
 #include "ui.h"
 #include "menus.h"
 #include "fmt/format.h"
@@ -398,16 +397,11 @@ DebugBreakpointsWidget::DebugBreakpointsWidget(ViewFrame* view, BinaryViewRef da
 	m_actionHandler.bindAction(
 		"Copy", UIAction([&]() { copySelection(); }, [&]() { return selectionNotEmpty(); }), HighActionPriority);
 
-	QString addBreakpointActionName = QString::fromStdString("Add Breakpoint...");
-	UIAction::registerAction(addBreakpointActionName);
+	// Registered with its key binding in GlobalDebuggerUI::SetupMenu(). Registering it again would remove the binding.
+	QString addBreakpointActionName = QString::fromStdString("Add Breakpoint with Options...");
 	m_menu->addAction(addBreakpointActionName, "Options", MENU_ORDER_NORMAL);
 	m_actionHandler.bindAction(
-		addBreakpointActionName, UIAction([&]() { addSoftwareBreakpoint(); }));
-
-	QString addHardwareBreakpointActionName = QString::fromStdString("Add Hardware Breakpoint...");
-	m_menu->addAction(addHardwareBreakpointActionName, "Options", MENU_ORDER_NORMAL);
-	m_actionHandler.bindAction(
-		addHardwareBreakpointActionName, UIAction([&]() { addHardwareBreakpoint(); }));
+		addBreakpointActionName, UIAction([&]() { add(); }));
 
 	QString toggleEnabledActionName = QString::fromStdString("Toggle Enabled");
 	UIAction::registerAction(toggleEnabledActionName, QKeySequence("Ctrl+Shift+B"));
@@ -415,11 +409,11 @@ DebugBreakpointsWidget::DebugBreakpointsWidget(ViewFrame* view, BinaryViewRef da
 	m_actionHandler.bindAction(
 		toggleEnabledActionName, UIAction([&]() { toggleSelected(); }, [&]() { return selectionNotEmpty(); }));
 
-	QString editConditionActionName = QString::fromStdString("Edit Condition...");
-	UIAction::registerAction(editConditionActionName);
-	m_menu->addAction(editConditionActionName, "Options", MENU_ORDER_NORMAL);
+	QString editBreakpointActionName = QString::fromStdString("Edit Breakpoint...");
+	UIAction::registerAction(editBreakpointActionName);
+	m_menu->addAction(editBreakpointActionName, "Options", MENU_ORDER_NORMAL);
 	m_actionHandler.bindAction(
-		editConditionActionName, UIAction([&]() { editCondition(); }, [&]() {
+		editBreakpointActionName, UIAction([&]() { editBreakpoint(); }, [&]() {
 			QModelIndexList sel = selectionModel()->selectedRows();
 			return sel.size() == 1;
 		}));
@@ -581,7 +575,6 @@ void DebugBreakpointsWidget::jump()
 
 void DebugBreakpointsWidget::add()
 {
-	// Keep this for backward compatibility - show menu
 	UIContext* ctxt = UIContext::contextForWidget(this);
 	if (!ctxt)
 		return;
@@ -590,85 +583,8 @@ void DebugBreakpointsWidget::add()
 	if (!frame)
 		return;
 
-	auto view = frame->getCurrentBinaryView();
-	if (!view)
-		return;
-
-	// Show options for software or hardware breakpoint
-	QMenu menu(this);
-	QAction* softwareAction = menu.addAction("Software Breakpoint");
-	QAction* hardwareAction = menu.addAction("Hardware Breakpoint...");
-
-	QAction* chosen = menu.exec(QCursor::pos());
-	if (!chosen)
-		return;
-
-	if (chosen == softwareAction)
-	{
-		addSoftwareBreakpoint();
-	}
-	else if (chosen == hardwareAction)
-	{
-		addHardwareBreakpoint();
-	}
-}
-
-
-void DebugBreakpointsWidget::addSoftwareBreakpoint()
-{
-	UIContext* ctxt = UIContext::contextForWidget(this);
-	if (!ctxt)
-		return;
-
-	ViewFrame* frame = ctxt->getCurrentViewFrame();
-	if (!frame)
-		return;
-
-	auto view = frame->getCurrentBinaryView();
-	if (!view)
-		return;
-
-	uint64_t address = 0;
-	if (!ViewFrame::getAddressFromInput(frame, view, address, frame->getCurrentOffset(),
-			{ .title = "Add Breakpoint", .message = "The address of the breakpoint:", .defaultToCurrent = true }))
-		return;
-
-	bool isAbsoluteAddress = false;
-	auto controller = DebuggerController::GetController(view);
-	if (controller->IsConnected())
-		isAbsoluteAddress = true;
-
-	if (isAbsoluteAddress)
-	{
-		m_controller->AddBreakpoint(address);
-	}
-	else
-	{
-		std::string filename = m_controller->GetInputFile();
-		uint64_t offset = address - m_controller->GetViewFileSegmentsStart();
-		ModuleNameAndOffset info = {filename, offset};
-		m_controller->AddBreakpoint(info);
-	}
-}
-
-
-void DebugBreakpointsWidget::addHardwareBreakpoint()
-{
-	UIContext* ctxt = UIContext::contextForWidget(this);
-	if (!ctxt)
-		return;
-
-	ViewFrame* frame = ctxt->getCurrentViewFrame();
-	if (!frame)
-		return;
-
-	auto view = frame->getCurrentBinaryView();
-	if (!view)
-		return;
-
-	// Hardware breakpoint dialog
-	uint64_t suggestedAddress = frame->getCurrentOffset();
-	HardwareBreakpointDialog dialog(this, m_controller, suggestedAddress);
+	uint64_t address = frame->getCurrentOffset();
+	BreakpointDialog dialog(this, m_controller, address, BreakpointDialog::defaultType(m_controller, address));
 	dialog.exec();
 }
 
@@ -828,22 +744,23 @@ void DebugBreakpointsWidget::soloSelected()
 }
 
 
-void DebugBreakpointsWidget::editCondition()
+void DebugBreakpointsWidget::editBreakpoint()
 {
 	QModelIndexList sel = selectionModel()->selectedRows();
 	if (sel.size() != 1)
 		return;
 
-	BreakpointItem bp = m_model->getRow(sel[0].row());
-	std::string currentCondition = m_controller->GetBreakpointCondition(bp.location());
-
-	bool ok;
-	QString newCondition = QInputDialog::getText(
-		this, "Edit Condition", "Condition (e.g., rax == 0x1234):",
-		QLineEdit::Normal, QString::fromStdString(currentCondition), &ok);
-
-	if (ok)
-		m_controller->SetBreakpointCondition(bp.location(), newCondition.trimmed().toStdString());
+	BreakpointItem item = m_model->getRow(sel[0].row());
+	for (const DebugBreakpoint& bp : m_controller->GetBreakpoints())
+	{
+		if (bp.module == item.location().module && bp.offset == item.location().offset && bp.type == item.type()
+			&& bp.size == item.size())
+		{
+			BreakpointDialog dialog(this, m_controller, bp);
+			dialog.exec();
+			return;
+		}
+	}
 }
 
 

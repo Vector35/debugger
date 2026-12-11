@@ -13,7 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ast
 import ctypes
+import queue
+import threading
 import traceback
 from dataclasses import dataclass
 
@@ -431,6 +434,9 @@ class DebugBreakpoint:
     * ``condition``: the condition expression for the breakpoint (empty if no condition)
     * ``type``: the type of breakpoint (Software, HardwareExecute, HardwareRead, HardwareWrite, HardwareAccess)
     * ``size``: the size in bytes for hardware breakpoints/watchpoints (1, 2, 4, or 8)
+    * ``script_path``: the path of the Python script file of the breakpoint (empty if no script)
+    * ``skip_count``: the number of hits to ignore after the target starts
+    * ``script_in_background``: whether the breakpoint does not wait for the script
 
     """
     module: str
@@ -440,10 +446,17 @@ class DebugBreakpoint:
     condition: str = ""
     type: DebugBreakpointType = DebugBreakpointType.BNSoftwareBreakpoint
     size: int = 1
+    script_path: str = ""
+    skip_count: int = 0
+    script_in_background: bool = False
 
     def __repr__(self):
         status = "enabled" if self.enabled else "disabled"
         cond_str = f", condition='{self.condition}'" if self.condition else ""
+        script_str = f", script_path='{self.script_path}'" if self.script_path else ""
+        if self.script_in_background:
+            script_str += ", script_in_background"
+        skip_str = f", skip_count={self.skip_count}" if self.skip_count else ""
 
         # Get type string (S, HE, HR, HW, HA)
         if self.type == DebugBreakpointType.BNSoftwareBreakpoint:
@@ -459,7 +472,7 @@ class DebugBreakpoint:
         else:
             type_str = "?"
 
-        return f"<DebugBreakpoint: {self.module}:{self.offset:#x}, {self.address:#x}, type={type_str}, {status}{cond_str}>"
+        return f"<DebugBreakpoint: {self.module}:{self.offset:#x}, {self.address:#x}, type={type_str}, {status}{cond_str}{script_str}{skip_str}>"
 
 
 class ModuleNameAndOffset:
@@ -1852,7 +1865,11 @@ class DebuggerController:
         The call is asynchronous and returns before the target stops.
 
         :return: whether the operation is successfully requested
+        :raises RuntimeError: if called from a breakpoint script that is not running in the background
         """
+        if getattr(_blocking_script, 'controller', None) == self:
+            raise RuntimeError('dbg.go() cannot be used in a blocking breakpoint script. Return False to resume '
+                               'the target, or check "Run script in background".')
         return dbgcore.BNDebuggerGo(self.handle)
 
     # TODO: Improve the documentation on reverse-execution functions
@@ -2482,8 +2499,10 @@ class DebuggerController:
         result = []
         for i in range(0, count.value):
             condition = breakpoints[i].condition if breakpoints[i].condition else ""
+            script_path = breakpoints[i].scriptPath if breakpoints[i].scriptPath else ""
             bp = DebugBreakpoint(breakpoints[i].module, breakpoints[i].offset, breakpoints[i].address,
-                                 breakpoints[i].enabled, condition, breakpoints[i].type, breakpoints[i].size)
+                                 breakpoints[i].enabled, condition, breakpoints[i].type, breakpoints[i].size,
+                                 script_path, breakpoints[i].skipCount, breakpoints[i].scriptInBackground)
             result.append(bp)
 
         dbgcore.BNDebuggerFreeBreakpoints(breakpoints, count.value)
@@ -2650,6 +2669,127 @@ class DebuggerController:
             raise NotImplementedError
 
         return result if result else ""
+
+    def set_breakpoint_script_path(self, address, script_path: str) -> bool:
+        """
+        Set the Python script file of a breakpoint
+
+        The script runs every time the breakpoint is hit, after its condition and skip count. It runs as
+        the body of a function, with these variables defined:
+
+        - ``dbg``: the ``DebuggerController``
+        - ``bv``: the ``BinaryView`` of the debugger
+        - ``address``: the address of the breakpoint
+
+        ``return False`` to keep the target running. Returning anything else, or nothing, stops the target.
+        ``print`` writes to the Log. The script cannot resume or step the target itself, and ``dbg.go()``
+        raises an error. Return ``False`` instead.
+
+        This is different for a script that runs in the background, see
+        :py:meth:`set_breakpoint_script_in_background`.
+
+        Only the path is saved in the database, not the contents of the script.
+
+        Pass an empty string to clear the path.
+
+        :param address: the address of the breakpoint (int or ModuleNameAndOffset)
+        :param script_path: the path of the script file, or empty string to clear
+        :return: True if successful, False otherwise
+        """
+        if isinstance(address, int):
+            return dbgcore.BNDebuggerSetBreakpointScriptPathAbsolute(self.handle, address, script_path)
+        elif isinstance(address, ModuleNameAndOffset):
+            return dbgcore.BNDebuggerSetBreakpointScriptPathRelative(self.handle, address.module, address.offset,
+                                                                     script_path)
+        else:
+            raise NotImplementedError
+
+    def get_breakpoint_script_path(self, address) -> str:
+        """
+        Get the Python script file of a breakpoint
+
+        :param address: the address of the breakpoint (int or ModuleNameAndOffset)
+        :return: the path of the script file, or empty string if no script
+        """
+        if isinstance(address, int):
+            result = dbgcore.BNDebuggerGetBreakpointScriptPathAbsolute(self.handle, address)
+        elif isinstance(address, ModuleNameAndOffset):
+            result = dbgcore.BNDebuggerGetBreakpointScriptPathRelative(self.handle, address.module, address.offset)
+        else:
+            raise NotImplementedError
+
+        return result if result else ""
+
+    def set_breakpoint_script_in_background(self, address, background: bool) -> bool:
+        """
+        Set whether the script of a breakpoint runs in the background
+
+        A breakpoint does not wait for a background script. The target stops at the breakpoint as it would
+        without a script, and the script runs at the same time. The return value of the script is ignored.
+        Background scripts run one at a time, in the order of the hits. Unlike other scripts, they can control
+        the target in any way, e.g., call ``dbg.go()`` when their work is done.
+
+        A script can call :py:meth:`get_breakpoint_script_in_background` to find out how it is running.
+
+        :param address: the address of the breakpoint (int or ModuleNameAndOffset)
+        :param background: True to run the script in the background
+        :return: True if successful, False otherwise
+        """
+        if isinstance(address, int):
+            return dbgcore.BNDebuggerSetBreakpointScriptInBackgroundAbsolute(self.handle, address, background)
+        elif isinstance(address, ModuleNameAndOffset):
+            return dbgcore.BNDebuggerSetBreakpointScriptInBackgroundRelative(self.handle, address.module,
+                                                                             address.offset, background)
+        else:
+            raise NotImplementedError
+
+    def get_breakpoint_script_in_background(self, address) -> bool:
+        """
+        Get whether the script of a breakpoint runs in the background
+
+        :param address: the address of the breakpoint (int or ModuleNameAndOffset)
+        :return: True if the script runs in the background
+        """
+        if isinstance(address, int):
+            return dbgcore.BNDebuggerGetBreakpointScriptInBackgroundAbsolute(self.handle, address)
+        elif isinstance(address, ModuleNameAndOffset):
+            return dbgcore.BNDebuggerGetBreakpointScriptInBackgroundRelative(self.handle, address.module,
+                                                                             address.offset)
+        else:
+            raise NotImplementedError
+
+    def set_breakpoint_skip_count(self, address, skip_count: int) -> bool:
+        """
+        Set the number of hits of a breakpoint to ignore
+
+        The target keeps running for the first ``skip_count`` hits after it is launched, attached, or
+        connected to. Hits where the condition of the breakpoint is false are not counted.
+
+        :param address: the address of the breakpoint (int or ModuleNameAndOffset)
+        :param skip_count: the number of hits to ignore, or 0 to stop at every hit
+        :return: True if successful, False otherwise
+        """
+        if isinstance(address, int):
+            return dbgcore.BNDebuggerSetBreakpointSkipCountAbsolute(self.handle, address, skip_count)
+        elif isinstance(address, ModuleNameAndOffset):
+            return dbgcore.BNDebuggerSetBreakpointSkipCountRelative(self.handle, address.module, address.offset,
+                                                                    skip_count)
+        else:
+            raise NotImplementedError
+
+    def get_breakpoint_skip_count(self, address) -> int:
+        """
+        Get the number of hits of a breakpoint to ignore
+
+        :param address: the address of the breakpoint (int or ModuleNameAndOffset)
+        :return: the number of hits to ignore
+        """
+        if isinstance(address, int):
+            return dbgcore.BNDebuggerGetBreakpointSkipCountAbsolute(self.handle, address)
+        elif isinstance(address, ModuleNameAndOffset):
+            return dbgcore.BNDebuggerGetBreakpointSkipCountRelative(self.handle, address.module, address.offset)
+        else:
+            raise NotImplementedError
 
     @property
     def ip(self) -> int:
@@ -3607,3 +3747,79 @@ binaryninja.PythonScriptingProvider.register_magic_variable(
     "dbg",
     _get_debugger
 )
+
+
+def _log_print(*args, sep=' ', end='\n', file=None, flush=False):
+    if file is not None:
+        print(*args, sep=sep, end=end, file=file, flush=flush)
+    else:
+        binaryninja.log_info((' ' if sep is None else sep).join(str(arg) for arg in args))
+
+
+def _run_breakpoint_script(script_path: str, variables: dict) -> bool:
+    """Run the script of a breakpoint, and return whether the target should stay stopped"""
+    try:
+        with open(script_path, 'rb') as f:
+            module = ast.parse(f.read(), script_path)
+
+        # The script becomes the body of a function so that it can use `return`. Star and future imports
+        # are only allowed outside of it.
+        outside = [node for node in module.body if isinstance(node, ast.ImportFrom)
+                   and (node.module == '__future__' or node.names[0].name == '*')]
+        function = ast.parse('def _breakpoint_script():\n    pass').body[0]
+        function.body = [node for node in module.body if node not in outside] or function.body
+        module.body = outside + [function]
+
+        script_globals = {'__name__': '__breakpoint__', '__file__': script_path, 'print': _log_print, **variables}
+        exec(compile(module, script_path, 'exec'), script_globals)
+        return script_globals['_breakpoint_script']() is not False
+    except BaseException:
+        binaryninja.log_error(f'Breakpoint script {script_path} failed:\n{traceback.format_exc()}')
+        return True
+
+
+# The controller whose blocking script is running on this thread
+_blocking_script = threading.local()
+
+_background_scripts = queue.SimpleQueue()
+_background_thread = None
+_background_thread_lock = threading.Lock()
+
+
+def _run_background_scripts():
+    while True:
+        _run_breakpoint_script(*_background_scripts.get())
+
+
+def _queue_background_script(script_path: str, variables: dict):
+    global _background_thread
+    with _background_thread_lock:
+        if _background_thread is None:
+            _background_thread = threading.Thread(target=_run_background_scripts, name='Breakpoint Scripts',
+                                                  daemon=True)
+            _background_thread.start()
+    _background_scripts.put((script_path, variables))
+
+
+def _breakpoint_script_callback(ctxt, handle, address, script_path, background) -> bool:
+    # The core passes a new reference, which the controller object frees
+    controller = DebuggerController.__new__(DebuggerController)
+    controller.handle = handle
+    variables = {'dbg': controller, 'bv': controller.data, 'address': address}
+    path = script_path.decode('utf-8')
+    if background:
+        _queue_background_script(path, variables)
+        return False
+
+    _blocking_script.controller = controller
+    try:
+        return _run_breakpoint_script(path, variables)
+    finally:
+        _blocking_script.controller = None
+
+
+# Keep a reference to the ctypes object so that it is not freed while the core holds it
+_breakpoint_script_runner = ctypes.CFUNCTYPE(
+    ctypes.c_bool, ctypes.c_void_p, ctypes.POINTER(dbgcore.BNDebuggerController), ctypes.c_ulonglong,
+    ctypes.c_char_p, ctypes.c_bool)(_breakpoint_script_callback)
+dbgcore.BNDebuggerSetBreakpointScriptRunner(_breakpoint_script_runner, None)
