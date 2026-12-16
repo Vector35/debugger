@@ -710,6 +710,7 @@ bool DebuggerBreakpoints::RemoveOffset(const ModuleNameAndOffset& address)
 
 	if (m_state->GetAdapter() && m_state->IsConnected())
 	{
+		m_state->GetAdapter()->RemoveBreakpointByLocation(actualAddr);
 		uint64_t remoteAddress = m_state->GetModules()->RelativeAddressToAbsolute(actualAddr);
 		m_state->GetAdapter()->RemoveBreakpoint(remoteAddress);
 	}
@@ -735,8 +736,11 @@ bool DebuggerBreakpoints::EnableOffset(const ModuleNameAndOffset& address)
 
 	if (m_state->GetAdapter() && m_state->IsConnected())
 	{
-		uint64_t remoteAddress = m_state->GetModules()->RelativeAddressToAbsolute(it->location);
-		m_state->GetAdapter()->AddBreakpoint(remoteAddress);
+		if (!m_state->GetAdapter()->AddBreakpointByLocation(it->location))
+		{
+			uint64_t remoteAddress = m_state->GetModules()->RelativeAddressToAbsolute(it->location);
+			m_state->GetAdapter()->AddBreakpoint(remoteAddress);
+		}
 	}
 	return true;
 }
@@ -760,6 +764,7 @@ bool DebuggerBreakpoints::DisableOffset(const ModuleNameAndOffset& address)
 
 	if (m_state->GetAdapter() && m_state->IsConnected())
 	{
+		m_state->GetAdapter()->RemoveBreakpointByLocation(it->location);
 		uint64_t remoteAddress = m_state->GetModules()->RelativeAddressToAbsolute(it->location);
 		m_state->GetAdapter()->RemoveBreakpoint(remoteAddress);
 	}
@@ -1163,6 +1168,12 @@ void DebuggerBreakpoints::SerializeMetadata()
 		if (!bp.condition.empty())
 			info["condition"] = new Metadata(bp.condition);
 
+		if (bp.IsHardware())
+		{
+			info["type"] = new Metadata(static_cast<uint64_t>(bp.type));
+			info["size"] = new Metadata(static_cast<uint64_t>(bp.size));
+		}
+
 		breakpoints.push_back(new Metadata(info));
 	}
 	m_state->GetController()->GetData()->StoreMetadata("debugger.breakpoints", new Metadata(breakpoints));
@@ -1194,6 +1205,12 @@ void DebuggerBreakpoints::UnserializedMetadata()
 		bp.location.offset = info["offset"]->GetUnsignedInteger();
 		bp.enabled = (info["enabled"] && info["enabled"]->IsBoolean()) ? info["enabled"]->GetBoolean() : true;
 		bp.condition = (info["condition"] && info["condition"]->IsString()) ? info["condition"]->GetString() : "";
+
+		// Absent for software breakpoints
+		if (info["type"] && info["type"]->IsUnsignedInteger())
+			bp.type = static_cast<DebugBreakpointType>(info["type"]->GetUnsignedInteger());
+		if (info["size"] && info["size"]->IsUnsignedInteger())
+			bp.size = info["size"]->GetUnsignedInteger();
 
 		m_breakpoints.push_back(bp);
 	}
