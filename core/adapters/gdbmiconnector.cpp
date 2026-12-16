@@ -257,12 +257,14 @@ bool GdbMiConnector::Start()
     si.hStdInput = gdb_stdin_read;
     si.dwFlags |= STARTF_USESTDHANDLES;
 
-    std::string cmd = m_gdbPath + " -q --interpreter=mi2";
+    // Supply the executable separately so Windows never guesses its name from
+    // the command line. Quote argv[0] for GDB's argument parser.
+    std::string cmd = "\"" + m_gdbPath + "\" -q --interpreter=mi2";
     if (!m_targetExecutable.empty()) {
         cmd += " \"" + m_targetExecutable + "\"";
     }
 
-    if (!CreateProcessA(NULL, (LPSTR)cmd.c_str(), NULL, NULL, TRUE, 0, NULL, NULL, &si, &m_pi))
+    if (!CreateProcessA(m_gdbPath.c_str(), cmd.data(), NULL, NULL, TRUE, 0, NULL, NULL, &si, &m_pi))
     {
         CloseHandle(m_gdb_stdout_read);
         CloseHandle(gdb_stdout_write);
