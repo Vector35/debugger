@@ -431,6 +431,21 @@ class DebuggerAPI(unittest.TestCase):
         dbg.delete_breakpoint(entry)
         self.assertFalse(any(bp.address == entry for bp in dbg.breakpoints))
 
+    def test_breakpoint_is_hit_in_every_launch(self):
+        fpath = name_to_fpath('helloworld_func', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        hello = (bv.get_functions_by_name('hello') or bv.get_functions_by_name('_hello') or
+                 [f for f in bv.functions if len({s.address for s in f.caller_sites}) == 4 and
+                  len({s.function.start for s in f.caller_sites}) == 1])[0]
+        dbg.add_breakpoint(ModuleNameAndOffset(dbg.input_file, hello.start - bv.start))
+
+        for _ in range(3):
+            self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+            self.assertEqual(dbg.go_and_wait(), DebugStopReason.Breakpoint)
+            while dbg.go_and_wait() != DebugStopReason.ProcessExited:
+                pass
+
     def test_breakpoint_condition(self):
         fpath = name_to_fpath('helloworld', self.arch)
         bv = load(fpath)
