@@ -191,7 +191,7 @@ except StopIteration:
 
 gdb_artifact_path = external_artifacts_path / 'artifacts' / f'gdb_{normalized_platform()}_{gdb_version}.zip'
 if gdb_artifact_path.is_file():
-    gdb_root = external_artifacts_path / 'GDB'
+    gdb_root = external_artifacts_path / 'GDB' / gdb_version
     if gdb_root.exists():
         remove_dir(gdb_root)
     executable = gdb_root / 'bin' / ('gdb.exe' if sys.platform.startswith('win') else 'gdb')
