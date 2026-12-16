@@ -25,6 +25,7 @@ try:
 except ImportError:
     from binaryninja.debugger import DebuggerController, DebugStopReason
 
+from attach_test_runner import allow_attach
 from debugger_test import name_to_fpath
 
 HOST = '127.0.0.1'
@@ -49,16 +50,6 @@ def tracer_pid(pid):
         return parent_pid(pid)
     with open(f'/proc/{pid}/status') as f:
         return next(int(line.split()[1]) for line in f if line.startswith('TracerPid:'))
-
-
-def is_ptrace_restricted():
-    path = '/proc/sys/kernel/yama/ptrace_scope'
-    if not os.path.exists(path):
-        return False
-    with open(path) as f:
-        scope = int(f.read())
-    # 3 forbids attaching altogether, the other restrictions do not apply to root
-    return scope == 3 or (scope != 0 and os.geteuid() != 0)
 
 
 def child_dbgsrv_pids():
@@ -271,7 +262,7 @@ class DebugServerTests:
     def test_attach_and_detach(self):
         options = {'creationflags': subprocess.CREATE_NO_WINDOW} if platform.system() == 'Windows' else {}
         target = subprocess.Popen([name_to_fpath('helloworld_loop', self.arch)], stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.STDOUT, **options)
+                                  stderr=subprocess.STDOUT, preexec_fn=allow_attach, **options)
         self.addCleanup(target.wait, 10)
         self.addCleanup(target.kill)
 
@@ -318,10 +309,6 @@ class LldbDebugServerTest(DebugServerTests, LldbTest):
 
     def assert_attached_through(self, pid, server):
         self.assert_descends_from(tracer_pid(pid), server)
-
-    @unittest.skipIf(is_ptrace_restricted(), 'ptrace_scope does not allow attaching to a process')
-    def test_attach_and_detach(self):
-        super().test_attach_and_detach()
 
 
 @unittest.skipUnless(platform.system() == 'Windows', 'DbgEng is only available on Windows')

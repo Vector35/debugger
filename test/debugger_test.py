@@ -628,7 +628,6 @@ class DebuggerAPI(unittest.TestCase):
             reason = sleep_and_go(dbg)
             self.assertEqual(reason, DebugStopReason.ProcessExited)
 
-    @unittest.skipIf(platform.system() == 'Linux', 'Cannot attach to pid unless running as root')
     def test_attach(self):
         from attach_test_runner import run_attach_test
         fpath = name_to_fpath('helloworld_loop', self.arch)
@@ -659,6 +658,10 @@ class GdbMiLinuxTest(DebuggerAPI):
             self._entry_settings_configured = True
 
         return dbg
+
+    @unittest.skip('GDB MI cannot attach to a process')
+    def test_attach(self):
+        pass
 
     def test_restart_stress(self):
         fpath = name_to_fpath('helloworld_thread', self.arch)

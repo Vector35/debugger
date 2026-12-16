@@ -1,11 +1,24 @@
 """Supervise the attach test outside the process making potentially blocking native calls."""
 
+import ctypes
 import os
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+
+# Many Linux distributions set Yama's ptrace_scope to 1, which only lets a process attach to its own
+# descendants. The debugger is not an ancestor of an attach target, so the target has to allow it. Pass
+# allow_attach as the preexec_fn of the target; the permission survives the exec.
+allow_attach = None
+if sys.platform == 'linux':
+    PR_SET_PTRACER = 0x59616d61
+    PR_SET_PTRACER_ANY = ctypes.c_ulong(-1)
+    libc = ctypes.CDLL(None)
+
+    def allow_attach():
+        libc.prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)
 
 
 def kill_process(proc):
@@ -52,7 +65,7 @@ def run_attach_test(target_command, worker_command, timeout=60):
             # The loop fixture can print continuously; don't fill CI logs or disk
             # while waiting for attach. Retain worker output for failures.
             target = subprocess.Popen(target_command, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
-                                      **target_options)
+                                      preexec_fn=allow_attach, **target_options)
             # Preserve the Python environment of pytest as well as direct unittest runs.
             env = os.environ.copy()
             env['PYTHONPATH'] = os.pathsep.join(sys.path)
