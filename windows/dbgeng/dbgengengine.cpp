@@ -476,6 +476,7 @@ bool DbgEngEngine::ExecuteWithArgsInternal(const std::string& path, const std::s
 	}
 
 	m_aboutToBeKilled = false;
+	m_targetExited = false;
 
 	// If DbgEng was initialized (e.g., by GetProcessList()) but we're not actively debugging,
 	// we need to reset it so it can be re-initialized on THIS thread with proper callbacks.
@@ -710,6 +711,7 @@ void DbgEngEngine::EngineLoop()
 			{
 				finished = true;
 				DbgEngEvent event;
+				m_targetExited = true;
 				event.type = DbgEngEventType::TargetExited;
 				event.exitCode = ExitCode();
 				PostEngineEvent(event);
@@ -745,6 +747,7 @@ bool DbgEngEngine::AttachInternal(std::uint32_t pid)
 	}
 
 	m_aboutToBeKilled = false;
+	m_targetExited = false;
 
 	// If DbgEng was initialized (e.g., by GetProcessList()) but we're not actively debugging,
 	// we need to reset it so it can be re-initialized on THIS thread with proper callbacks.
@@ -1246,7 +1249,7 @@ DebugBreakpoint DbgEngEngine::AddBreakpoint(const ModuleNameAndOffset& address, 
 {
 	// If the backend has been created, we add the breakpoints directly. Otherwise, keep track of the breakpoints,
 	// and add them when we launch/attach the target.
-	if (m_dbgengInitialized)
+	if (m_dbgengInitialized && !m_targetExited)
 	{
 		auto inputFile = GetInputFile();
 
@@ -1317,7 +1320,7 @@ bool DbgEngEngine::RemoveBreakpoint(const ModuleNameAndOffset& breakpoint)
 {
 	// If the backend has been created, we remove the breakpoints directly. Otherwise, remove it from the list of
 	// pending breakpoints.
-	if (m_dbgengInitialized)
+	if (m_dbgengInitialized && !m_targetExited)
 	{
 		// TODO. This is not used by the controller right now.
 	}
