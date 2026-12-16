@@ -576,6 +576,34 @@ class DebuggerAPI(unittest.TestCase):
         finally:
             dbg.quit_and_wait()
 
+    def test_pause_immediately_after_go(self):
+        fpath = name_to_fpath('helloworld_loop', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        try:
+            self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+            # The pause only sometimes arrives before the target is running, so try repeatedly
+            for _ in range(10):
+                dbg.go()
+                self.assertNotEqual(dbg.pause_and_wait(10000), DebugStopReason.TimedOut)
+                self.assertFalse(dbg.running)
+        finally:
+            dbg.quit_and_wait()
+
+    def test_quit_immediately_after_go(self):
+        fpath = name_to_fpath('helloworld_loop', self.arch)
+        bv = load(fpath)
+        dbg = self.create_debugger(bv)
+        try:
+            # The quit only sometimes arrives before the target is running, so try repeatedly
+            for _ in range(10):
+                self.assertNotIn(dbg.launch_and_wait(), [DebugStopReason.ProcessExited, DebugStopReason.InternalError])
+                dbg.go()
+                dbg.quit_and_wait(10000)
+                self.assertFalse(dbg.connected)
+        finally:
+            dbg.quit_and_wait()
+
     @unittest.skipIf(platform.system() == 'Windows', 'Skip restart test on Windows for now')
     def test_restart(self):
         fpath = name_to_fpath('helloworld_thread', self.arch)
