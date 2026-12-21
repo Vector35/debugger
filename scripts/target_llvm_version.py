@@ -12,4 +12,4 @@ qt_build_commit = "30ebbf347e40b0646f5878fef292c346573a28a1"
 
 # Keep these in sync with the gdb-build submodule in Binary Ninja.
 gdb_version = "17.2"
-gdb_build_commit = "6f6899d9055887b16282339e6002e39539e30b05"
+gdb_build_commit = "4776a8d7457e08e55be383c91d35f6667ca7a41c"
